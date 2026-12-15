@@ -24,6 +24,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -48,6 +50,7 @@ fun HomeScreen(
     showRecycle: Boolean,
     converters: Converters,
     isImporting: Boolean = false,
+    focusQuickAddTrigger: Int = 0,
     onSelectCategory: (Long?, Boolean, Boolean) -> Unit,
     onAddCategory: (String) -> Unit,
     onToggleComplete: (ReminderEntity) -> Unit,
@@ -62,7 +65,8 @@ fun HomeScreen(
     onImportScreenshotsClick: () -> Unit = {},
     onExportBackupClick: () -> Unit = {},
     onRestoreBackupClick: () -> Unit = {},
-    onSoundVibrationSettingsClick: () -> Unit = {}
+    onSoundVibrationSettingsClick: () -> Unit = {},
+    onAboutClick: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
@@ -75,6 +79,16 @@ fun HomeScreen(
     var reminderPendingDelete by remember { mutableStateOf<ReminderEntity?>(null) }
 
     val haptics = LocalHapticFeedback.current
+    val quickAddFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(focusQuickAddTrigger) {
+        if (focusQuickAddTrigger > 0) {
+            try {
+                quickAddFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     LaunchedEffect(selectedCategoryId) {
         if (selectedCategoryId != null) {
@@ -240,6 +254,17 @@ fun HomeScreen(
                                         }
                                     )
                                 }
+                                HorizontalDivider(color = DividerGray)
+                                DropdownMenuItem(
+                                    text = { Text("About (v${BuildConfig.VERSION_NAME})") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Info, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onAboutClick()
+                                    }
+                                )
                             }
                         }
                     }
@@ -288,6 +313,7 @@ fun HomeScreen(
                                 textStyle = TextStyle(fontSize = 17.sp, color = TextPrimary),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .focusRequester(quickAddFocusRequester)
                                     .padding(vertical = 8.dp),
                                 decorationBox = { innerTextField ->
                                     if (quickText.isEmpty()) {
@@ -371,7 +397,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             if (showRecycle) {
-                items(displayedReminders, key = { it.id }) { reminder ->
+                items(displayedReminders, key = { "recycled_${it.id}_${it.deletedAtMillis ?: 0L}" }) { reminder ->
                     RecycledReminderCard(
                         reminder = reminder,
                         onRestore = { onRestoreDeleted(reminder) },
@@ -406,7 +432,7 @@ fun HomeScreen(
                             modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp)
                         )
                     }
-                    items(pastReminders, key = { it.id }) { reminder ->
+                    items(pastReminders, key = { "past_${it.id}_${it.lastModifiedMillis}" }) { reminder ->
                         SwipeableReminderCard(
                             reminder = reminder,
                             isPast = true,
@@ -438,7 +464,7 @@ fun HomeScreen(
                             )
                         }
                     }
-                    items(upcomingOrNoTime, key = { it.id }) { reminder ->
+                    items(upcomingOrNoTime, key = { "active_${it.id}_${it.lastModifiedMillis}" }) { reminder ->
                         SwipeableReminderCard(
                             reminder = reminder,
                             isPast = false,
@@ -648,11 +674,12 @@ private fun SwipeableReminderCard(
     onLongPress: () -> Unit,
     onSwipeLeftToDelete: () -> Unit
 ) {
+    val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeftToDelete)
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
-                onSwipeLeftToDelete()
-                true
+                currentOnSwipeLeft()
+                false
             } else {
                 false
             }
