@@ -482,7 +482,8 @@ fun HomeScreen(
             onDismissRequest = { reminderPendingDelete = null },
             title = { Text("Move to Recycle?") },
             text = {
-                Text(""${target.title.ifBlank { "Untitled reminder" }}" will be moved to Recycle, where you can restore it anytime.")
+                val safeTitle = target.title.ifBlank { "Untitled reminder" }
+                Text("Move '$safeTitle' to Recycle? You can restore it anytime.")
             },
             confirmButton = {
                 TextButton(
