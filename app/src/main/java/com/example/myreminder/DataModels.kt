@@ -2,75 +2,80 @@ package com.example.myreminder
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import androidx.room.TypeConverter
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 
 enum class AlertStrength(val label: String, val description: String) {
-    LIGHT("Light", "Banner notification with gentle sound"),
-    MEDIUM("Medium", "Heads-up alert with standard tone"),
-    STRONG("Strong", "Full-screen alarm with continuous sound and vibration");
+    LIGHT("Light", "Single subtle chime and brief vibration"),
+    MEDIUM("Medium", "Standard reminder alert tone and vibration"),
+    STRONG("Strong", "Persistent alarm sound, continuous vibration & full-screen alert");
 
     companion object {
         fun fromName(name: String?): AlertStrength {
-            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: STRONG
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: MEDIUM
         }
     }
 }
 
-enum class RepeatUnit(val label: String) {
-    NONE("Don't repeat"),
-    MINUTE("minute"),
-    HOUR("hour"),
-    DAY("day"),
-    WEEK("week"),
-    MONTH("month"),
-    YEAR("year")
+enum class RepeatUnit(val label: String, val pluralLabel: String) {
+    MINUTE("Minute", "minutes"),
+    HOUR("Hour", "hours"),
+    DAY("Day", "days"),
+    WEEK("Week", "weeks"),
+    MONTH("Month", "months"),
+    YEAR("Year", "years");
+
+    companion object {
+        fun fromName(name: String?): RepeatUnit {
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: DAY
+        }
+    }
 }
 
 enum class MonthlyMode {
     DAY_OF_MONTH,
     NTH_WEEKDAY,
-    SPECIFIC_DATES
+    SPECIFIC_DATES;
+
+    companion object {
+        fun fromName(name: String?): MonthlyMode {
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: DAY_OF_MONTH
+        }
+    }
 }
 
 enum class YearlyMode {
     DATE_OF_YEAR,
     NTH_WEEKDAY_OF_MONTH,
-    SPECIFIC_MONTHS
+    SPECIFIC_MONTHS;
+
+    companion object {
+        fun fromName(name: String?): YearlyMode {
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: DATE_OF_YEAR
+        }
+    }
 }
 
 enum class RepeatDurationType {
     FOREVER,
     COUNT,
-    UNTIL
-}
+    UNTIL_DATE;
 
-data class ChecklistItem(
-    val id: String = UUID.randomUUID().toString(),
-    val text: String = "",
-    val isChecked: Boolean = false
-)
-
-fun Int.ordinalSuffix(): String {
-    val mod100 = this % 100
-    if (mod100 in 11..13) return "${this}th"
-    return when (this % 10) {
-        1 -> "${this}st"
-        2 -> "${this}nd"
-        3 -> "${this}rd"
-        else -> "${this}th"
+    companion object {
+        fun fromName(name: String?): RepeatDurationType {
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: FOREVER
+        }
     }
 }
 
 data class RepeatRule(
-    val unit: RepeatUnit = RepeatUnit.NONE,
+    val enabled: Boolean = false,
     val interval: Int = 1,
+    val unit: RepeatUnit = RepeatUnit.DAY,
     val weekDays: List<Int> = emptyList(),
     val monthlyMode: MonthlyMode = MonthlyMode.DAY_OF_MONTH,
     val specificMonthDates: List<Int> = emptyList(),
@@ -80,156 +85,229 @@ data class RepeatRule(
     val durationCount: Int = 5,
     val untilDateMillis: Long? = null
 ) {
-    fun getSummaryText(baseTimeMillis: Long?): String {
-        if (unit == RepeatUnit.NONE) return "Don't repeat"
-        val safeInterval = interval.coerceAtLeast(1)
-        val cal = Calendar.getInstance().apply {
-            if (baseTimeMillis != null) timeInMillis = baseTimeMillis
+    fun toJsonString(): String {
+        val obj = JSONObject()
+        obj.put("enabled", enabled)
+        obj.put("interval", interval.coerceAtLeast(1))
+        obj.put("unit", unit.name)
+        obj.put("weekDays", JSONArray(weekDays))
+        obj.put("monthlyMode", monthlyMode.name)
+        obj.put("specificMonthDates", JSONArray(specificMonthDates))
+        obj.put("yearlyMode", yearlyMode.name)
+        obj.put("yearlyMonths", JSONArray(yearlyMonths))
+        obj.put("durationType", durationType.name)
+        obj.put("durationCount", durationCount.coerceAtLeast(1))
+        if (untilDateMillis != null) {
+            obj.put("untilDateMillis", untilDateMillis)
         }
+        return obj.toString()
+    }
 
-        val dayNamesShort = listOf("", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
-        val dayNamesFull = listOf("", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
-        val monthNamesFull = listOf(
-            "January", "February", "March", "April", "May", "June",
-            "July", "August", "September", "October", "November", "December"
-        )
-        val monthNamesShort = listOf(
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-        )
+    fun getSummaryText(baseCal: Calendar = Calendar.getInstance()): String {
+        if (!enabled) return "Does not repeat"
+        val everyText = if (interval == 1) {
+            "Every ${unit.label.lowercase(Locale.getDefault())}"
+        } else {
+            "Every $interval ${unit.pluralLabel}"
+        }
+        val dayNames = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        val fullDayNames = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+        val monthNames = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-        val coreText = when (unit) {
-            RepeatUnit.NONE -> "Don't repeat"
-            RepeatUnit.MINUTE -> if (safeInterval == 1) "This reminder will repeat every minute."
-            else "This reminder will repeat every $safeInterval minutes."
-            RepeatUnit.HOUR -> if (safeInterval == 1) "This reminder will repeat every hour."
-            else "This reminder will repeat every $safeInterval hours."
-            RepeatUnit.DAY -> if (safeInterval == 1) "This reminder will repeat every day."
-            else "This reminder will repeat every $safeInterval days."
+        val detail = when (unit) {
             RepeatUnit.WEEK -> {
-                val days = weekDays.ifEmpty { listOf(cal.get(Calendar.DAY_OF_WEEK)) }
-                    .distinct()
-                    .sorted()
-                    .mapNotNull { dayNamesShort.getOrNull(it) }
-                val prefix = if (safeInterval == 1) "every" else "every $safeInterval weeks on"
-                "This reminder will repeat $prefix ${days.joinToString(", ")}."
+                if (weekDays.isEmpty()) "" else {
+                    val labels = weekDays.sorted().mapNotNull { d -> dayNames.getOrNull(d - 1) }
+                    if (labels.isEmpty()) "" else " on ${labels.joinToString(", ")}"
+                }
             }
             RepeatUnit.MONTH -> {
-                val everyMonth = if (safeInterval == 1) "every month" else "every $safeInterval months"
                 when (monthlyMode) {
                     MonthlyMode.DAY_OF_MONTH -> {
-                        val dom = cal.get(Calendar.DAY_OF_MONTH)
-                        "This reminder will repeat on the ${dom.ordinalSuffix()} day of $everyMonth."
+                        val day = baseCal.get(Calendar.DAY_OF_MONTH)
+                        " on the ${day.ordinalSuffix()}"
                     }
                     MonthlyMode.NTH_WEEKDAY -> {
-                        val nth = cal.get(Calendar.DAY_OF_WEEK_IN_MONTH)
-                        val dow = dayNamesFull.getOrElse(cal.get(Calendar.DAY_OF_WEEK)) { "day" }
-                        "This reminder will repeat on the ${nth.ordinalSuffix()} $dow of $everyMonth."
+                        val weekOfMonth = ((baseCal.get(Calendar.DAY_OF_MONTH) - 1) / 7) + 1
+                        val dow = fullDayNames.getOrNull(baseCal.get(Calendar.DAY_OF_WEEK) - 1) ?: "day"
+                        " on the ${weekOfMonth.ordinalSuffix()} $dow"
                     }
                     MonthlyMode.SPECIFIC_DATES -> {
-                        val dates = specificMonthDates.ifEmpty { listOf(cal.get(Calendar.DAY_OF_MONTH)) }
-                            .distinct()
-                            .sorted()
-                            .map { it.ordinalSuffix() }
-                        "This reminder will repeat on the ${dates.joinToString(", ")} of $everyMonth."
+                        if (specificMonthDates.isEmpty()) "" else {
+                            " on the ${specificMonthDates.sorted().joinToString(", ") { it.ordinalSuffix() }}"
+                        }
                     }
                 }
             }
             RepeatUnit.YEAR -> {
-                val everyYear = if (safeInterval == 1) "every year" else "every $safeInterval years"
-                val monthIdx = cal.get(Calendar.MONTH).coerceIn(0, 11)
-                val dom = cal.get(Calendar.DAY_OF_MONTH)
+                val monthIdx = baseCal.get(Calendar.MONTH)
+                val monthShort = monthNames.getOrNull(monthIdx) ?: "Jan"
+                val day = baseCal.get(Calendar.DAY_OF_MONTH)
                 when (yearlyMode) {
-                    YearlyMode.DATE_OF_YEAR -> {
-                        "This reminder will repeat $everyYear on ${monthNamesFull[monthIdx]} ${dom.ordinalSuffix()}."
-                    }
+                    YearlyMode.DATE_OF_YEAR -> " on $monthShort ${day.ordinalSuffix()}"
                     YearlyMode.NTH_WEEKDAY_OF_MONTH -> {
-                        val nth = cal.get(Calendar.DAY_OF_WEEK_IN_MONTH)
-                        val dow = dayNamesFull.getOrElse(cal.get(Calendar.DAY_OF_WEEK)) { "day" }
-                        "This reminder will repeat $everyYear on the ${nth.ordinalSuffix()} $dow of ${monthNamesFull[monthIdx]}."
+                        val weekOfMonth = ((day - 1) / 7) + 1
+                        val dow = fullDayNames.getOrNull(baseCal.get(Calendar.DAY_OF_WEEK) - 1) ?: "day"
+                        " on the ${weekOfMonth.ordinalSuffix()} $dow of $monthShort"
                     }
                     YearlyMode.SPECIFIC_MONTHS -> {
-                        val months = yearlyMonths.ifEmpty { listOf(monthIdx) }
-                            .distinct()
-                            .sorted()
-                            .mapNotNull { monthNamesShort.getOrNull(it) }
-                        "This reminder will repeat on the ${dom.ordinalSuffix()} day of ${months.joinToString(", ")}."
+                        val selected = if (yearlyMonths.isEmpty()) listOf(monthIdx + 1) else yearlyMonths.sorted()
+                        val mLabels = selected.mapNotNull { monthNames.getOrNull(it - 1) }
+                        " on the ${day.ordinalSuffix()} of ${mLabels.joinToString(", ")}"
                     }
                 }
             }
+            else -> ""
         }
 
         val durationSuffix = when (durationType) {
             RepeatDurationType.FOREVER -> ""
             RepeatDurationType.COUNT -> " ($durationCount times)"
-            RepeatDurationType.UNTIL -> {
-                untilDateMillis?.let {
+            RepeatDurationType.UNTIL_DATE -> {
+                if (untilDateMillis != null) {
                     val fmt = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-                    " (Until ${fmt.format(Date(it))})"
-                } ?: ""
+                    " until ${fmt.format(Date(untilDateMillis))}"
+                } else ""
             }
         }
-        return coreText + durationSuffix
+        return "This reminder will repeat ${everyText.lowercase(Locale.getDefault())}$detail$durationSuffix."
+    }
+
+    companion object {
+        fun fromJsonString(raw: String?): RepeatRule {
+            if (raw.isNullOrBlank()) return RepeatRule()
+            return try {
+                val obj = JSONObject(raw)
+                val weekDaysArr = obj.optJSONArray("weekDays")
+                val weekDays = mutableListOf<Int>()
+                if (weekDaysArr != null) {
+                    for (i in 0 until weekDaysArr.length()) {
+                        weekDays.add(weekDaysArr.optInt(i))
+                    }
+                }
+                val monthDatesArr = obj.optJSONArray("specificMonthDates") ?: obj.optJSONArray("monthlyDates")
+                val monthDates = mutableListOf<Int>()
+                if (monthDatesArr != null) {
+                    for (i in 0 until monthDatesArr.length()) {
+                        monthDates.add(monthDatesArr.optInt(i))
+                    }
+                }
+                val yearlyMonthsArr = obj.optJSONArray("yearlyMonths")
+                val yearlyMonths = mutableListOf<Int>()
+                if (yearlyMonthsArr != null) {
+                    for (i in 0 until yearlyMonthsArr.length()) {
+                        yearlyMonths.add(yearlyMonthsArr.optInt(i))
+                    }
+                }
+                RepeatRule(
+                    enabled = obj.optBoolean("enabled", false),
+                    interval = obj.optInt("interval", 1).coerceAtLeast(1),
+                    unit = RepeatUnit.fromName(obj.optString("unit")),
+                    weekDays = weekDays,
+                    monthlyMode = MonthlyMode.fromName(obj.optString("monthlyMode")),
+                    specificMonthDates = monthDates,
+                    yearlyMode = YearlyMode.fromName(obj.optString("yearlyMode")),
+                    yearlyMonths = yearlyMonths,
+                    durationType = RepeatDurationType.fromName(obj.optString("durationType")),
+                    durationCount = obj.optInt("durationCount", 5).coerceAtLeast(1),
+                    untilDateMillis = if (obj.has("untilDateMillis") && !obj.isNull("untilDateMillis")) {
+                        obj.optLong("untilDateMillis")
+                    } else null
+                )
+            } catch (_: Exception) {
+                RepeatRule()
+            }
+        }
     }
 }
+
+data class ChecklistItem(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val text: String = "",
+    val isChecked: Boolean = false
+)
 
 @Entity(tableName = "reminders")
 data class ReminderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val title: String,
-    val checklistJson: String = "[]",
+    val notes: String = "",
+    val triggerAtMillis: Long? = null,
+    val category: String = "Uncategorized",
+    val alertStrength: String = AlertStrength.MEDIUM.name,
+    val repeatRuleJson: String = "",
+    val checklistJson: String = "",
     val imageUri: String? = null,
-    val triggerTimeMillis: Long? = null,
-    val isAllDay: Boolean = false,
-    val placeName: String? = null,
-    val categoryId: Long = 1L,
-    val alertStrength: String = AlertStrength.STRONG.name,
-    val repeatRuleJson: String = "{}",
-    val isStarred: Boolean = false,
+    val isFlagged: Boolean = false,
     val isCompleted: Boolean = false,
     val completedAtMillis: Long? = null,
     val isDeleted: Boolean = false,
     val deletedAtMillis: Long? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val lastModifiedMillis: Long = System.currentTimeMillis()
-)
+) {
+    fun getRepeatRule(): RepeatRule = RepeatRule.fromJsonString(repeatRuleJson)
 
-@Entity(tableName = "categories")
-data class CategoryEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
-    val name: String,
-    val colorHex: Long = 0xFF2962FF,
-    val iconType: String = "BELL",
-    val isShared: Boolean = false
-)
-
-class Converters {
-    private val gson = Gson()
-
-    @TypeConverter
-    fun checklistToJson(items: List<ChecklistItem>): String = gson.toJson(items)
-
-    @TypeConverter
-    fun jsonToChecklist(json: String): List<ChecklistItem> {
-        if (json.isBlank()) return emptyList()
+    fun getChecklistItems(): List<ChecklistItem> {
+        if (checklistJson.isBlank()) return emptyList()
         return try {
-            val type = object : TypeToken<List<ChecklistItem>>() {}.type
-            gson.fromJson(json, type) ?: emptyList()
+            val arr = JSONArray(checklistJson)
+            val list = mutableListOf<ChecklistItem>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    ChecklistItem(
+                        id = obj.optString("id", java.util.UUID.randomUUID().toString()),
+                        text = obj.optString("text", ""),
+                        isChecked = obj.optBoolean("isChecked", false)
+                    )
+                )
+            }
+            list
         } catch (_: Exception) {
             emptyList()
         }
     }
+}
 
-    @TypeConverter
-    fun repeatRuleToJson(rule: RepeatRule): String = gson.toJson(rule)
+data class ReminderDraft(
+    val id: Long? = null,
+    val title: String = "",
+    val notes: String = "",
+    val hasDateTime: Boolean = false,
+    val year: Int = Calendar.getInstance().get(Calendar.YEAR),
+    val month: Int = Calendar.getInstance().get(Calendar.MONTH),
+    val dayOfMonth: Int = Calendar.getInstance().get(Calendar.DAY_OF_MONTH),
+    val hourOfDay: Int = 9,
+    val minute: Int = 0,
+    val category: String = "Uncategorized",
+    val alertStrength: AlertStrength = AlertStrength.MEDIUM,
+    val repeatRule: RepeatRule = RepeatRule(),
+    val checklist: List<ChecklistItem> = emptyList(),
+    val imageUri: String? = null,
+    val isFlagged: Boolean = false
+)
 
-    @TypeConverter
-    fun jsonToRepeatRule(json: String): RepeatRule {
-        if (json.isBlank() || json == "{}") return RepeatRule()
-        return try {
-            gson.fromJson(json, RepeatRule::class.java) ?: RepeatRule()
-        } catch (_: Exception) {
-            RepeatRule()
-        }
+fun List<ChecklistItem>.toChecklistJson(): String {
+    if (isEmpty()) return ""
+    val arr = JSONArray()
+    forEach { item ->
+        val obj = JSONObject()
+        obj.put("id", item.id)
+        obj.put("text", item.text)
+        obj.put("isChecked", item.isChecked)
+        arr.put(obj)
+    }
+    return arr.toString()
+}
+
+fun Int.ordinalSuffix(): String {
+    val mod100 = this % 100
+    if (mod100 in 11..13) return "${this}th"
+    return when (this % 10) {
+        1 -> "${this}st"
+        2 -> "${this}nd"
+        3 -> "${this}rd"
+        else -> "${this}th"
     }
 }
