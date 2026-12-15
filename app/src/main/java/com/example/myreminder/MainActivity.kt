@@ -10,18 +10,17 @@ import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,9 +28,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -100,10 +102,7 @@ fun MyReminderApp() {
     var selectedCategoryId by remember { mutableStateOf<Long?>(1L) }
     var showCompleted by remember { mutableStateOf(false) }
 
-    var importCandidates by remember { mutableStateOf<List<ImportedReminderCandidate>>(emptyList()) }
-    var showImportDialog by remember { mutableStateOf(false) }
-    var isScanningScreenshots by remember { mutableStateOf(false) }
-
+    // Draft / Editing state
     var editingId by remember { mutableStateOf<Long?>(null) }
     var draftTitle by remember { mutableStateOf("") }
     var draftChecklist by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
@@ -117,6 +116,22 @@ fun MyReminderApp() {
     var draftIsStarred by remember { mutableStateOf(false) }
     var draftCreatedAt by remember { mutableStateOf(System.currentTimeMillis()) }
     var draftLastModified by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    // Handle system Back swipe / Back button so it navigates between screens instead of exiting
+    BackHandler(enabled = currentScreen != AppScreen.HOME) {
+        currentScreen = when (currentScreen) {
+            AppScreen.REPEAT -> AppScreen.EDIT
+            AppScreen.EDIT -> if (editingId != null) AppScreen.DETAIL else AppScreen.HOME
+            AppScreen.DETAIL -> AppScreen.HOME
+            AppScreen.HOME -> AppScreen.HOME
+        }
+    }
+
+    // Screenshot OCR import state
+    var importedCandidates by remember { mutableStateOf<List<ImportedReminderCandidate>>(emptyList()) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var isImporting by remember { mutableStateOf(false) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
 
     fun openNewReminder(
         initialTitle: String = "",
@@ -140,73 +155,6 @@ fun MyReminderApp() {
         draftCreatedAt = System.currentTimeMillis()
         draftLastModified = System.currentTimeMillis()
         currentScreen = AppScreen.EDIT
-    }
-
-    val voiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val spokenText = matches?.firstOrNull().orEmpty()
-            if (spokenText.isNotBlank()) {
-                val (parsedTitle, parsedTime) = ReminderImporter.parseVoiceInput(spokenText)
-                openNewReminder(
-                    initialTitle = parsedTitle,
-                    initialTimeMillis = parsedTime
-                )
-            }
-        }
-    }
-
-    fun launchVoiceInput() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder (e.g., Call John tomorrow at 5 PM)")
-        }
-        try {
-            voiceLauncher.launch(intent)
-        } catch (e: Exception) {
-            Toast.makeText(context, "Voice recognition unavailable on this device", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            launchVoiceInput()
-        } else {
-            Toast.makeText(context, "Microphone permission is needed for voice reminders", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun startVoiceReminder() {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED
-        ) {
-            launchVoiceInput()
-        } else {
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    val screenshotPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) {
-            isScanningScreenshots = true
-            scope.launch {
-                val extracted = ReminderImporter.extractRemindersFromScreenshots(context, uris)
-                isScanningScreenshots = false
-                if (extracted.isEmpty()) {
-                    Toast.makeText(context, "No reminder text detected in selected images", Toast.LENGTH_SHORT).show()
-                } else {
-                    importCandidates = extracted
-                    showImportDialog = true
-                }
-            }
-        }
     }
 
     fun loadReminderIntoDraft(reminder: ReminderEntity) {
@@ -260,45 +208,332 @@ fun MyReminderApp() {
         }
     }
 
+    fun rescheduleReminderTime(reminderId: Long, newTimeMillis: Long) {
+        scope.launch {
+            dao.getReminderById(reminderId)?.let { existing ->
+                val updated = existing.copy(
+                    triggerTimeMillis = newTimeMillis,
+                    isCompleted = false,
+                    lastModifiedMillis = System.currentTimeMillis()
+                )
+                dao.updateReminder(updated)
+                AlarmScheduler.scheduleReminder(context, updated)
+                if (editingId == reminderId) {
+                    draftTriggerMillis = newTimeMillis
+                    draftLastModified = updated.lastModifiedMillis
+                }
+                Toast.makeText(context, "Rescheduled", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                val (parsedTitle, parsedTime) = ReminderImporter.parseVoiceInput(spoken)
+                openNewReminder(
+                    initialTitle = parsedTitle,
+                    initialTimeMillis = parsedTime
+                )
+            }
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder (e.g. Call doctor tomorrow at 10 AM)")
+            }
+            try {
+                voiceLauncher.launch(intent)
+            } catch (_: Exception) {
+                Toast.makeText(context, "Speech recognition not available on device", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "Microphone permission is needed for voice reminders", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun launchVoiceReminder() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder (e.g. Call doctor tomorrow at 10 AM)")
+            }
+            try {
+                voiceLauncher.launch(intent)
+            } catch (_: Exception) {
+                Toast.makeText(context, "Speech recognition not available on device", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val screenshotPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            isImporting = true
+            scope.launch {
+                val extracted = ReminderImporter.extractRemindersFromScreenshots(context, uris)
+                isImporting = false
+                if (extracted.isEmpty()) {
+                    Toast.makeText(context, "No reminders detected in selected screenshots", Toast.LENGTH_SHORT).show()
+                } else {
+                    importedCandidates = extracted
+                    showImportDialog = true
+                }
+            }
+        }
+    }
+
+    // Export / Import JSON backup so reminders can be preserved across reinstalls
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val allItems = activeReminders + completedReminders
+                    val json = Gson().toJson(allItems)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                    Toast.makeText(context, "Exported ${allItems.size} reminders", Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Backup export failed", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                    val listType = object : TypeToken<List<ReminderEntity>>() {}.type
+                    val restored: List<ReminderEntity> = Gson().fromJson(json, listType) ?: emptyList()
+                    var count = 0
+                    for (item in restored) {
+                        val copy = item.copy(id = 0L)
+                        val newId = dao.insertReminder(copy)
+                        if (!copy.isCompleted && copy.triggerTimeMillis != null && copy.triggerTimeMillis > System.currentTimeMillis()) {
+                            AlarmScheduler.scheduleReminder(context, copy.copy(id = newId))
+                        }
+                        count++
+                    }
+                    Toast.makeText(context, "Restored $count reminders", Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Invalid backup file", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            title = { Text("Clear all active reminders?") },
+            text = { Text("This deletes all ${activeReminders.size} active reminders so you can start fresh or re-import cleanly.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            activeReminders.forEach {
+                                AlarmScheduler.cancelReminder(context, it.id)
+                                dao.deleteReminder(it)
+                            }
+                            showClearAllDialog = false
+                            Toast.makeText(context, "Cleared active reminders", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Clear All", color = PastTimeOrange, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text("Import Reminders (${importedCandidates.count { it.isSelected }})") },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "Review extracted reminders from your screenshots:",
+                        fontSize = 13.sp,
+                        color = TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
+                        items(importedCandidates, key = { it.id }) { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        importedCandidates = importedCandidates.map {
+                                            if (it.id == item.id) it.copy(isSelected = !it.isSelected) else it
+                                        }
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = item.isSelected,
+                                    onCheckedChange = { checked ->
+                                        importedCandidates = importedCandidates.map {
+                                            if (it.id == item.id) it.copy(isSelected = checked) else it
+                                        }
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val subParts = buildList {
+                                        item.triggerTimeMillis?.let {
+                                            val fmt = SimpleDateFormat("EEE, MMM d, yyyy h:mm a", Locale.getDefault())
+                                            add(fmt.format(Date(it)))
+                                        }
+                                        if (item.repeatRule.unit != RepeatUnit.NONE) {
+                                            add("Repeats every ${item.repeatRule.unit.label}")
+                                        }
+                                    }
+                                    if (subParts.isNotEmpty()) {
+                                        Text(
+                                            text = subParts.joinToString(" • "),
+                                            fontSize = 12.sp,
+                                            color = AccentBlue
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toImport = importedCandidates.filter { it.isSelected }
+                        showImportDialog = false
+                        scope.launch {
+                            var count = 0
+                            for (cand in toImport) {
+                                val entity = ReminderEntity(
+                                    title = cand.title,
+                                    triggerTimeMillis = cand.triggerTimeMillis,
+                                    repeatRuleJson = converters.repeatRuleToJson(cand.repeatRule),
+                                    categoryId = selectedCategoryId ?: 1L,
+                                    alertStrength = AlertStrength.STRONG.name
+                                )
+                                val newId = dao.insertReminder(entity)
+                                if (entity.triggerTimeMillis != null && entity.triggerTimeMillis > System.currentTimeMillis()) {
+                                    AlarmScheduler.scheduleReminder(context, entity.copy(id = newId))
+                                }
+                                count++
+                            }
+                            Toast.makeText(context, "Imported $count reminders", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Import Selected", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     when (currentScreen) {
         AppScreen.HOME -> {
-            Column(modifier = Modifier.fillMaxSize().background(BgGray)) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 Surface(
                     color = CardWhite,
-                    shadowElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    shadowElevation = 1.dp
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         FilledTonalButton(
-                            onClick = { startVoiceReminder() },
+                            onClick = { launchVoiceReminder() },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Voice Note", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Icon(Icons.Default.Mic, contentDescription = "Voice Reminder", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Voice", fontSize = 12.sp, maxLines = 1)
                         }
 
                         FilledTonalButton(
                             onClick = { screenshotPickerLauncher.launch("image/*") },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
-                            enabled = !isScanningScreenshots
+                            enabled = !isImporting,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (isScanningScreenshots) "Scanning..." else "Import Shots",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Import Screenshots", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isImporting) "Scanning..." else "Import", fontSize = 12.sp, maxLines = 1)
+                        }
+
+                        IconButton(
+                            onClick = { exportBackupLauncher.launch("myreminder_backup.json") },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = "Export Backup", tint = AccentBlue, modifier = Modifier.size(20.dp))
+                        }
+
+                        IconButton(
+                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Default.DownloadForOffline, contentDescription = "Restore Backup", tint = AccentBlue, modifier = Modifier.size(20.dp))
+                        }
+
+                        if (activeReminders.isNotEmpty()) {
+                            IconButton(
+                                onClick = { showClearAllDialog = true },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Default.DeleteSweep, contentDescription = "Clear All", tint = PastTimeOrange, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
@@ -347,16 +582,23 @@ fun MyReminderApp() {
                             loadReminderIntoDraft(reminder)
                             currentScreen = AppScreen.DETAIL
                         },
-                        onQuickSave = { title, catId ->
-                            if (title.isNotBlank()) {
+                        onQuickSave = { rawInput, catId ->
+                            if (rawInput.isNotBlank()) {
+                                // Natural-language quick add: e.g. "Pay electricity tomorrow at 9 am"
+                                val (parsedTitle, parsedTime) = ReminderImporter.parseVoiceInput(rawInput)
                                 scope.launch {
-                                    dao.insertReminder(
-                                        ReminderEntity(
-                                            title = title.trim(),
-                                            categoryId = catId,
-                                            alertStrength = AlertStrength.STRONG.name
-                                        )
+                                    val entity = ReminderEntity(
+                                        title = parsedTitle.ifBlank { rawInput.trim() },
+                                        triggerTimeMillis = parsedTime,
+                                        categoryId = catId,
+                                        alertStrength = AlertStrength.STRONG.name
                                     )
+                                    val newId = dao.insertReminder(entity)
+                                    if (parsedTime != null && parsedTime > System.currentTimeMillis()) {
+                                        AlarmScheduler.scheduleReminder(context, entity.copy(id = newId))
+                                        val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
+                                        Toast.makeText(context, "Scheduled for ${fmt.format(Date(parsedTime))}", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                         },
@@ -407,7 +649,9 @@ fun MyReminderApp() {
                 isStarred = draftIsStarred,
                 onToggleStar = { draftIsStarred = !draftIsStarred },
                 onOpenRepeatScreen = { currentScreen = AppScreen.REPEAT },
-                onCancel = { currentScreen = AppScreen.HOME },
+                onCancel = {
+                    currentScreen = if (editingId != null) AppScreen.DETAIL else AppScreen.HOME
+                },
                 onSave = { saveDraftReminder() }
             )
         }
@@ -465,6 +709,9 @@ fun MyReminderApp() {
                         }
                     }
                 },
+                onQuickReschedule = { newMillis ->
+                    editingId?.let { id -> rescheduleReminderTime(id, newMillis) }
+                },
                 onBack = { currentScreen = AppScreen.HOME },
                 onComplete = {
                     editingId?.let { id ->
@@ -495,7 +742,7 @@ fun MyReminderApp() {
                         }
                         draftTriggerMillis?.let {
                             val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
-                            append("Time: ").append(fmt.format(Date(it)))
+                            append("\nTime: ").append(fmt.format(Date(it)))
                         }
                     }
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -517,80 +764,5 @@ fun MyReminderApp() {
                 }
             )
         }
-    }
-
-    if (showImportDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportDialog = false },
-            title = { Text("Import Extracted Reminders", fontWeight = FontWeight.Bold) },
-            text = {
-                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(importCandidates, key = { it.id }) { candidate ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    importCandidates = importCandidates.map {
-                                        if (it.id == candidate.id) it.copy(isSelected = !it.isSelected) else it
-                                    }
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = candidate.isSelected,
-                                onCheckedChange = { checked ->
-                                    importCandidates = importCandidates.map {
-                                        if (it.id == candidate.id) it.copy(isSelected = checked) else it
-                                    }
-                                }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(candidate.title, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                candidate.triggerTimeMillis?.let { millis ->
-                                    val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
-                                    Text(fmt.format(Date(millis)), fontSize = 12.sp, color = AccentBlue)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val selectedItems = importCandidates.filter { it.isSelected }
-                        val targetCatId = selectedCategoryId ?: 1L
-                        scope.launch {
-                            selectedItems.forEach { item ->
-                                val entity = ReminderEntity(
-                                    title = item.title,
-                                    triggerTimeMillis = item.triggerTimeMillis,
-                                    categoryId = targetCatId,
-                                    alertStrength = AlertStrength.STRONG.name
-                                )
-                                val newId = dao.insertReminder(entity)
-                                if (item.triggerTimeMillis != null) {
-                                    AlarmScheduler.scheduleReminder(context, entity.copy(id = newId))
-                                }
-                            }
-                            showImportDialog = false
-                            Toast.makeText(
-                                context,
-                                "Imported ${selectedItems.size} reminder(s)",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                ) {
-                    Text("Import Selected")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImportDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }

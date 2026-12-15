@@ -1,6 +1,8 @@
 package com.example.myreminder
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
@@ -12,11 +14,13 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
+import kotlin.math.abs
 
 data class ImportedReminderCandidate(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
     val triggerTimeMillis: Long? = null,
+    val repeatRule: RepeatRule = RepeatRule(),
     val isSelected: Boolean = true
 )
 
@@ -120,6 +124,13 @@ object ReminderImporter {
         return finalTitle to (if (hasDetectedTime) cal.timeInMillis else null)
     }
 
+    private data class OcrRow(
+        val top: Int,
+        val bottom: Int,
+        val left: Int,
+        val text: String
+    )
+
     suspend fun extractRemindersFromScreenshots(
         context: Context,
         uris: List<Uri>
@@ -129,111 +140,209 @@ object ReminderImporter {
         val seenTitles = mutableSetOf<String>()
 
         for (uri in uris) {
-            val visionText = recognizeVisionText(context, recognizer, uri) ?: continue
+            val rows = extractOrderedRowsFromImage(context, recognizer, uri)
+            if (rows.isEmpty()) continue
 
-            // Sort all ML Kit lines strictly top-to-bottom by bounding box Y-coordinate
-            val sortedLines = visionText.textBlocks
-                .flatMap { it.lines }
-                .sortedBy { it.boundingBox?.top ?: 0 }
+            // Group rows into single reminder cards using vertical gap between lines.
+            // Inside one Samsung Reminder card, title -> date -> repeat are tightly spaced (~8-28px apart),
+            // whereas separate cards have a larger gap (>36px) or start with a checkbox/new title after date/repeat.
+            val cards = mutableListOf<MutableList<OcrRow>>()
+            var currentCard = mutableListOf<OcrRow>()
 
-            val mergedRows = mergeSameRowLines(sortedLines)
-
-            var pendingTitleLines = mutableListOf<String>()
-            var pendingTimeMillis: Long? = null
-
-            fun flushCard() {
-                if (pendingTitleLines.isNotEmpty()) {
-                    val fullTitle = pendingTitleLines.joinToString(" ").trim()
-                    if (isValidReminderTitle(fullTitle)) {
-                        val key = fullTitle.lowercase(Locale.getDefault())
-                        if (seenTitles.add(key)) {
-                            candidates.add(
-                                ImportedReminderCandidate(
-                                    title = fullTitle,
-                                    triggerTimeMillis = pendingTimeMillis,
-                                    isSelected = true
-                                )
-                            )
-                        }
+            for (row in rows) {
+                val cleaned = cleanOcrLine(row.text)
+                if (cleaned.isBlank() || isSectionOrNoise(cleaned)) {
+                    if (currentCard.isNotEmpty()) {
+                        cards.add(currentCard)
+                        currentCard = mutableListOf()
                     }
-                }
-                pendingTitleLines = mutableListOf()
-                pendingTimeMillis = null
-            }
-
-            for (rowText in mergedRows) {
-                val cleaned = cleanOcrLine(rowText)
-                if (cleaned.isBlank()) continue
-
-                // 1. Section headers like "Past", "Upcoming", "May", "Apr 2027", "+ Add reminder" end any card
-                if (isSectionOrNoise(cleaned)) {
-                    flushCard()
                     continue
                 }
 
-                // 2. Metadata lines inside a card ("Every year on...", "My reminders") complete the card
-                if (isMetadataLine(cleaned)) {
-                    flushCard()
+                if (currentCard.isEmpty()) {
+                    currentCard.add(row.copy(text = cleaned))
                     continue
                 }
 
-                // 3. Date/time line ("Thu, Dec 17, 9:00 AM", "Mon, Jan 11, 2027, 9:00 AM", "Tomorrow, 10:00 AM")
-                val parsedDate = parseDateLine(cleaned)
-                if (parsedDate != null) {
-                    if (pendingTitleLines.isNotEmpty()) {
-                        pendingTimeMillis = parsedDate
-                    }
-                    // Never allow a date line to become a reminder title
-                    continue
+                val prev = currentCard.last()
+                val verticalGap = row.top - prev.bottom
+                val lineHeight = (prev.bottom - prev.top).coerceAtLeast(24)
+
+                val prevIsMeta = isRepeatLine(prev.text) || isCategoryLine(prev.text)
+                val prevIsDate = parseDateLine(prev.text) != null
+                val currIsDate = parseDateLine(cleaned) != null
+                val currIsMeta = isRepeatLine(cleaned) || isCategoryLine(cleaned)
+
+                val startsNewCard = when {
+                    prevIsMeta && !isCategoryLine(cleaned) -> true
+                    prevIsDate && !currIsMeta -> true
+                    verticalGap > (lineHeight * 1.35).toInt() && !currIsDate && !currIsMeta -> true
+                    else -> false
                 }
 
-                // 4. If we already parsed a date for the previous card, this line starts a NEW reminder card
-                if (pendingTimeMillis != null) {
-                    flushCard()
-                }
-
-                // 5. Title line (can wrap across 1-2 lines in Samsung Reminder)
-                if (pendingTitleLines.size < 2) {
-                    pendingTitleLines.add(cleaned)
+                if (startsNewCard) {
+                    cards.add(currentCard)
+                    currentCard = mutableListOf(row.copy(text = cleaned))
                 } else {
-                    flushCard()
-                    pendingTitleLines.add(cleaned)
+                    currentCard.add(row.copy(text = cleaned))
                 }
             }
-            flushCard()
+            if (currentCard.isNotEmpty()) {
+                cards.add(currentCard)
+            }
+
+            // Convert each grouped card into ONE single ImportedReminderCandidate
+            for (card in cards) {
+                val titleParts = mutableListOf<String>()
+                var detectedTime: Long? = null
+                var detectedRepeat = RepeatRule()
+
+                for (r in card) {
+                    val line = r.text
+                    if (isCategoryLine(line)) continue
+                    if (isRepeatLine(line)) {
+                        detectedRepeat = parseRepeatLine(line)
+                        continue
+                    }
+                    val parsedDate = parseDateLine(line)
+                    if (parsedDate != null) {
+                        if (detectedTime == null) {
+                            detectedTime = parsedDate
+                        }
+                        continue
+                    }
+                    titleParts.add(line)
+                }
+
+                val fullTitle = titleParts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+                if (isValidReminderTitle(fullTitle)) {
+                    val key = fullTitle.lowercase(Locale.getDefault())
+                    if (seenTitles.add(key)) {
+                        candidates.add(
+                            ImportedReminderCandidate(
+                                title = fullTitle,
+                                triggerTimeMillis = detectedTime,
+                                repeatRule = detectedRepeat,
+                                isSelected = true
+                            )
+                        )
+                    }
+                }
+            }
         }
         return candidates
     }
 
-    private fun mergeSameRowLines(lines: List<Text.Line>): List<String> {
-        if (lines.isEmpty()) return emptyList()
-        val result = mutableListOf<String>()
-        var currentGroup = mutableListOf<Text.Line>()
-        var currentTop = lines.first().boundingBox?.top ?: 0
+    private suspend fun extractOrderedRowsFromImage(
+        context: Context,
+        recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        uri: Uri
+    ): List<OcrRow> {
+        val fullBitmap = decodeFullBitmap(context, uri) ?: return emptyList()
+        val width = fullBitmap.width
+        val height = fullBitmap.height
 
-        for (line in lines) {
-            val box: Rect? = line.boundingBox
-            val top = box?.top ?: currentTop
-            if (kotlin.math.abs(top - currentTop) <= 14 && currentGroup.isNotEmpty()) {
-                currentGroup.add(line)
-            } else {
-                if (currentGroup.isNotEmpty()) {
-                    val joined = currentGroup
-                        .sortedBy { it.boundingBox?.left ?: 0 }
-                        .joinToString(" ") { it.text.trim() }
-                    result.add(joined)
+        val sliceHeight = (width * 2.2).toInt().coerceAtLeast(1200)
+        val overlap = 260
+        val rawRows = mutableListOf<OcrRow>()
+
+        if (height <= sliceHeight) {
+            processBitmap(recognizer, fullBitmap)?.let {
+                rawRows.addAll(extractRowsFromVisionText(it, 0))
+            }
+        } else {
+            var yOffset = 0
+            while (yOffset < height) {
+                val cropH = minOf(sliceHeight, height - yOffset)
+                val slice = Bitmap.createBitmap(fullBitmap, 0, yOffset, width, cropH)
+                processBitmap(recognizer, slice)?.let {
+                    rawRows.addAll(extractRowsFromVisionText(it, yOffset))
                 }
-                currentGroup = mutableListOf(line)
-                currentTop = top
+                if (slice !== fullBitmap) slice.recycle()
+                if (yOffset + cropH >= height) break
+                yOffset += (sliceHeight - overlap)
             }
         }
-        if (currentGroup.isNotEmpty()) {
-            val joined = currentGroup
-                .sortedBy { it.boundingBox?.left ?: 0 }
-                .joinToString(" ") { it.text.trim() }
-            result.add(joined)
+        fullBitmap.recycle()
+
+        val sorted = rawRows.sortedBy { it.top }
+        val deduped = mutableListOf<OcrRow>()
+        for (row in sorted) {
+            val norm = row.text.lowercase(Locale.getDefault()).trim()
+            val isDup = deduped.any { existing ->
+                abs(existing.top - row.top) < 28 &&
+                    (existing.text.lowercase(Locale.getDefault()).trim() == norm ||
+                        existing.text.lowercase(Locale.getDefault()).contains(norm) ||
+                        norm.contains(existing.text.lowercase(Locale.getDefault())))
+            }
+            if (!isDup) {
+                deduped.add(row)
+            }
         }
-        return result
+        return deduped
+    }
+
+    private fun extractRowsFromVisionText(visionText: Text, yOffset: Int): List<OcrRow> {
+        val allLines = visionText.textBlocks.flatMap { it.lines }.sortedBy { it.boundingBox?.top ?: 0 }
+        if (allLines.isEmpty()) return emptyList()
+
+        val rows = mutableListOf<OcrRow>()
+        var group = mutableListOf<Text.Line>()
+        var groupTop = (allLines.first().boundingBox?.top ?: 0) + yOffset
+
+        for (line in allLines) {
+            val box: Rect = line.boundingBox ?: continue
+            val top = box.top + yOffset
+            if (group.isNotEmpty() && abs(top - groupTop) <= 16) {
+                group.add(line)
+            } else {
+                if (group.isNotEmpty()) {
+                    rows.add(buildOcrRow(group, yOffset))
+                }
+                group = mutableListOf(line)
+                groupTop = top
+            }
+        }
+        if (group.isNotEmpty()) {
+            rows.add(buildOcrRow(group, yOffset))
+        }
+        return rows
+    }
+
+    private fun buildOcrRow(group: List<Text.Line>, yOffset: Int): OcrRow {
+        val ordered = group.sortedBy { it.boundingBox?.left ?: 0 }
+        val top = ordered.minOf { (it.boundingBox?.top ?: 0) + yOffset }
+        val bottom = ordered.maxOf { (it.boundingBox?.bottom ?: 0) + yOffset }
+        val left = ordered.minOf { it.boundingBox?.left ?: 0 }
+        val text = ordered.joinToString(" ") { it.text.trim() }
+        return OcrRow(top = top, bottom = bottom, left = left, text = text)
+    }
+
+    private fun decodeFullBitmap(context: Context, uri: Uri): Bitmap? {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeStream(stream, null, opts)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun processBitmap(
+        recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        bitmap: Bitmap
+    ): Text? = suspendCoroutine { continuation ->
+        try {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            recognizer.process(image)
+                .addOnSuccessListener { continuation.resume(it) }
+                .addOnFailureListener { continuation.resume(null) }
+        } catch (_: Exception) {
+            continuation.resume(null)
+        }
     }
 
     private fun cleanOcrLine(raw: String): String {
@@ -262,28 +371,46 @@ object ReminderImporter {
         return false
     }
 
-    private fun isMetadataLine(line: String): Boolean {
+    private fun isRepeatLine(line: String): Boolean {
         val lower = line.lowercase(Locale.getDefault()).trim()
-        if (lower.startsWith("every ") || lower.startsWith("repeats ") || lower.contains("every year") || lower.contains("every month") || lower.contains("every week") || lower.contains("every day")) {
-            return true
+        return lower.startsWith("every ") ||
+            lower.startsWith("repeats ") ||
+            lower.contains("every year") ||
+            lower.contains("every month") ||
+            lower.contains("every week") ||
+            lower.contains("every day")
+    }
+
+    private fun isCategoryLine(line: String): Boolean {
+        val lower = line.lowercase(Locale.getDefault()).trim()
+        return lower == "my reminders" ||
+            lower.endsWith("my reminders") ||
+            lower == "family" ||
+            lower == "tasks" ||
+            lower == "doctors appointment"
+    }
+
+    private fun parseRepeatLine(line: String): RepeatRule {
+        val lower = line.lowercase(Locale.getDefault())
+        return when {
+            lower.contains("year") -> RepeatRule(unit = RepeatUnit.YEAR, interval = 1)
+            lower.contains("month") -> RepeatRule(unit = RepeatUnit.MONTH, interval = 1)
+            lower.contains("week") -> RepeatRule(unit = RepeatUnit.WEEK, interval = 1)
+            lower.contains("day") -> RepeatRule(unit = RepeatUnit.DAY, interval = 1)
+            else -> RepeatRule()
         }
-        if (lower.endsWith("my reminders") || lower.endsWith("family") || lower.endsWith("tasks") || lower.endsWith("doctors appointment")) {
-            return true
-        }
-        return false
     }
 
     private fun isValidReminderTitle(title: String): Boolean {
         if (title.length < 2) return false
         if (parseDateLine(title) != null) return false
-        if (isSectionOrNoise(title) || isMetadataLine(title)) return false
+        if (isSectionOrNoise(title) || isRepeatLine(title) || isCategoryLine(title)) return false
         return true
     }
 
     private fun parseDateLine(line: String): Long? {
         val lower = line.lowercase(Locale.getDefault()).trim()
 
-        // Must look like a date/time line (starts with day name, month name, Today/Tomorrow, or is pure time)
         val hasTime = Regex("\\d{1,2}:\\d{2}\\s*[ap]\\.?m\\.?").containsMatchIn(lower)
         val startsWithDayOrMonth = DAY_PREFIX_REGEX.containsMatchIn(lower) || DATE_LINE_REGEX.matches(lower)
         if (!hasTime && !startsWithDayOrMonth) return null
@@ -346,24 +473,5 @@ object ReminderImporter {
         }
 
         return null
-    }
-
-    private suspend fun recognizeVisionText(
-        context: Context,
-        recognizer: com.google.mlkit.vision.text.TextRecognizer,
-        uri: Uri
-    ): Text? = suspendCoroutine { continuation ->
-        try {
-            val image = InputImage.fromFilePath(context, uri)
-            recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    continuation.resume(visionText)
-                }
-                .addOnFailureListener {
-                    continuation.resume(null)
-                }
-        } catch (e: Exception) {
-            continuation.resume(null)
-        }
     }
 }
