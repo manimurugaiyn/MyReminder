@@ -2,6 +2,7 @@ package com.example.myreminder
 
 import android.app.AlarmManager
 import android.app.KeyguardManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -59,7 +61,7 @@ import java.util.Locale
 object AlarmScheduler {
     const val CHANNEL_LIGHT = "reminder_light_channel"
     const val CHANNEL_MEDIUM = "reminder_medium_channel"
-    const val CHANNEL_STRONG = "reminder_strong_channel"
+    const val CHANNEL_STRONG = "reminder_strong_call_channel_v2"
 
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
     const val ACTION_DISMISS = "com.example.myreminder.ACTION_DISMISS"
@@ -70,15 +72,15 @@ object AlarmScheduler {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
             val notifSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            val ringtoneSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
 
             val lightAudio = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
 
-            val alarmAudio = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
+            val callAudio = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
 
@@ -104,12 +106,13 @@ object AlarmScheduler {
 
             val strongChannel = NotificationChannel(
                 CHANNEL_STRONG,
-                "Strong Reminders",
+                "Strong Watch Call-Style Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Full screen alert and long alarm sound"
-                setSound(alarmSound, alarmAudio)
+                description = "Continuous call-style ringing on phone and Galaxy Watch"
+                setSound(ringtoneSound, callAudio)
                 enableVibration(true)
+                vibrationPattern = longArrayOf(0, 800, 600, 800, 600, 800)
                 setBypassDnd(true)
             }
 
@@ -347,27 +350,28 @@ class AlarmReceiver : BroadcastReceiver() {
             SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault()).format(Date(it))
         } ?: "Reminder"
 
+        val titleText = reminder.title.ifBlank { "Reminder" }
+
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle(reminder.title.ifBlank { "Reminder" })
+            .setContentTitle(titleText)
             .setContentText(timeText)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(
-                if (strength == AlertStrength.STRONG) NotificationCompat.CATEGORY_ALARM
-                else NotificationCompat.CATEGORY_REMINDER
-            )
             .setContentIntent(openPending)
-            .setAutoCancel(true)
-            .addAction(0, "Snooze 10m", snoozePending)
-            .addAction(0, "Dismiss", dismissPending)
 
-        if (strength == AlertStrength.MEDIUM || strength == AlertStrength.STRONG) {
+        if (strength == AlertStrength.STRONG) {
+            // Treat as an incoming call so Samsung Galaxy Watch 9 rings/vibrates continuously
+            val caller = Person.Builder()
+                .setName("Reminder: $titleText")
+                .setImportant(true)
+                .build()
+
             val fullScreenIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION
                 putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
                 putExtra("title", reminder.title)
                 putExtra("timeText", timeText)
-                putExtra("isStrong", strength == AlertStrength.STRONG)
+                putExtra("isStrong", true)
             }
             val fullScreenPending = PendingIntent.getActivity(
                 context,
@@ -375,10 +379,50 @@ class AlarmReceiver : BroadcastReceiver() {
                 fullScreenIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.setFullScreenIntent(fullScreenPending, true)
+
+            builder
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setStyle(
+                    NotificationCompat.CallStyle.forIncomingCall(
+                        caller,
+                        dismissPending,
+                        snoozePending
+                    )
+                )
+                .setFullScreenIntent(fullScreenPending, true)
+        } else {
+            builder
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setAutoCancel(true)
+                .addAction(0, "Snooze 10m", snoozePending)
+                .addAction(0, "Dismiss", dismissPending)
+
+            if (strength == AlertStrength.MEDIUM) {
+                val fullScreenIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION
+                    putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
+                    putExtra("title", reminder.title)
+                    putExtra("timeText", timeText)
+                    putExtra("isStrong", false)
+                }
+                val fullScreenPending = PendingIntent.getActivity(
+                    context,
+                    (reminder.id + 30000).toInt(),
+                    fullScreenIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setFullScreenIntent(fullScreenPending, true)
+            }
         }
 
-        nm.notify(reminder.id.toInt(), builder.build())
+        val notification = builder.build()
+        if (strength == AlertStrength.STRONG) {
+            notification.flags = notification.flags or Notification.FLAG_INSISTENT or Notification.FLAG_NO_CLEAR
+        }
+
+        nm.notify(reminder.id.toInt(), notification)
     }
 }
 
@@ -436,7 +480,7 @@ class FullScreenAlertActivity : ComponentActivity() {
 
         if (isStrong) {
             try {
-                val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 activeRingtone = RingtoneManager.getRingtone(applicationContext, alarmUri)?.apply {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         isLooping = true
@@ -522,7 +566,7 @@ fun FullScreenAlertScreen(
                 }
                 Spacer(modifier = Modifier.height(20.dp))
                 Text(
-                    text = if (isStrong) "STRONG REMINDER" else "REMINDER",
+                    text = if (isStrong) "STRONG CALL-STYLE REMINDER" else "REMINDER",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isStrong) Color(0xFFD32F2F) else Color(0xFF1976D2),
