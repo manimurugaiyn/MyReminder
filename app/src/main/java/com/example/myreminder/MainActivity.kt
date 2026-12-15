@@ -384,18 +384,15 @@ fun MyReminderApp() {
                     val shareText = buildString {
                         append(draftTitle)
                         if (draftChecklist.isNotEmpty()) {
-                            append("
-")
+                            append("")
                             draftChecklist.forEach {
                                 append(if (it.isChecked) "[x] " else "[ ] ")
-                                append(it.text).append("
-")
+                                append(it.text).append("")
                             }
                         }
                         draftTriggerMillis?.let {
                             val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
-                            append("
-Time: ").append(fmt.format(Date(it)))
+                            append("Time: ").append(fmt.format(Date(it)))
                         }
                     }
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
