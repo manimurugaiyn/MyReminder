@@ -4,9 +4,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -32,7 +36,7 @@ import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     activeReminders: List<ReminderEntity>,
@@ -48,6 +52,7 @@ fun HomeScreen(
     onAddCategory: (String) -> Unit,
     onToggleComplete: (ReminderEntity) -> Unit,
     onOpenDetail: (ReminderEntity) -> Unit,
+    onMoveToRecycle: (ReminderEntity) -> Unit,
     onRestoreDeleted: (ReminderEntity) -> Unit,
     onDeleteForever: (ReminderEntity) -> Unit,
     onEmptyRecycleBinClick: () -> Unit,
@@ -57,8 +62,7 @@ fun HomeScreen(
     onImportScreenshotsClick: () -> Unit = {},
     onExportBackupClick: () -> Unit = {},
     onRestoreBackupClick: () -> Unit = {},
-    onSoundVibrationSettingsClick: () -> Unit = {},
-    onClearAllClick: () -> Unit = {}
+    onSoundVibrationSettingsClick: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
@@ -68,6 +72,9 @@ fun HomeScreen(
     var quickCategoryId by remember { mutableStateOf(selectedCategoryId ?: 1L) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
+    var reminderPendingDelete by remember { mutableStateOf<ReminderEntity?>(null) }
+
+    val haptics = LocalHapticFeedback.current
 
     LaunchedEffect(selectedCategoryId) {
         if (selectedCategoryId != null) {
@@ -232,18 +239,6 @@ fun HomeScreen(
                                             onEmptyRecycleBinClick()
                                         }
                                     )
-                                } else if (!showRecycle && activeReminders.isNotEmpty()) {
-                                    HorizontalDivider(color = DividerGray)
-                                    DropdownMenuItem(
-                                        text = { Text("Delete all active", color = PastTimeOrange) },
-                                        leadingIcon = {
-                                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, tint = PastTimeOrange)
-                                        },
-                                        onClick = {
-                                            showOptionsMenu = false
-                                            onClearAllClick()
-                                        }
-                                    )
                                 }
                             }
                         }
@@ -393,7 +388,7 @@ fun HomeScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Recycle is empty. Deleted reminders appear here before permanent removal.",
+                                text = "Recycle is empty. Swipe left or press & hold a reminder to move it here.",
                                 color = TextSecondary,
                                 fontSize = 15.sp
                             )
@@ -412,12 +407,20 @@ fun HomeScreen(
                         )
                     }
                     items(pastReminders, key = { it.id }) { reminder ->
-                        ReminderCard(
+                        SwipeableReminderCard(
                             reminder = reminder,
                             isPast = true,
                             converters = converters,
                             onToggleComplete = { onToggleComplete(reminder) },
-                            onClick = { onOpenDetail(reminder) }
+                            onClick = { onOpenDetail(reminder) },
+                            onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                reminderPendingDelete = reminder
+                            },
+                            onSwipeLeftToDelete = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onMoveToRecycle(reminder)
+                            }
                         )
                     }
                     item { Spacer(modifier = Modifier.height(6.dp)) }
@@ -436,12 +439,20 @@ fun HomeScreen(
                         }
                     }
                     items(upcomingOrNoTime, key = { it.id }) { reminder ->
-                        ReminderCard(
+                        SwipeableReminderCard(
                             reminder = reminder,
                             isPast = false,
                             converters = converters,
                             onToggleComplete = { onToggleComplete(reminder) },
-                            onClick = { onOpenDetail(reminder) }
+                            onClick = { onOpenDetail(reminder) },
+                            onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                reminderPendingDelete = reminder
+                            },
+                            onSwipeLeftToDelete = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onMoveToRecycle(reminder)
+                            }
                         )
                     }
                 }
@@ -464,6 +475,31 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    reminderPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { reminderPendingDelete = null },
+            title = { Text("Move to Recycle?") },
+            text = {
+                Text(""${target.title.ifBlank { "Untitled reminder" }}" will be moved to Recycle, where you can restore it anytime.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onMoveToRecycle(target)
+                        reminderPendingDelete = null
+                    }
+                ) {
+                    Text("Delete", color = PastTimeOrange, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { reminderPendingDelete = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
     }
 
     if (showCategorySheet) {
@@ -600,6 +636,69 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableReminderCard(
+    reminder: ReminderEntity,
+    isPast: Boolean,
+    converters: Converters,
+    onToggleComplete: () -> Unit,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+    onSwipeLeftToDelete: () -> Unit
+) {
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart) {
+                onSwipeLeftToDelete()
+                true
+            } else {
+                false
+            }
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(PastTimeOrange)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Recycle",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Move to Recycle",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+    ) {
+        ReminderCard(
+            reminder = reminder,
+            isPast = isPast,
+            converters = converters,
+            onToggleComplete = onToggleComplete,
+            onClick = onClick,
+            onLongPress = onLongPress
+        )
+    }
+}
+
 @Composable
 private fun RecycledReminderCard(
     reminder: ReminderEntity,
@@ -722,13 +821,15 @@ private fun CategoryRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReminderCard(
     reminder: ReminderEntity,
     isPast: Boolean,
     converters: Converters,
     onToggleComplete: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongPress: () -> Unit = {}
 ) {
     val checklist = remember(reminder.checklistJson) { converters.jsonToChecklist(reminder.checklistJson) }
     val repeatRule = remember(reminder.repeatRuleJson) { converters.jsonToRepeatRule(reminder.repeatRuleJson) }
@@ -738,7 +839,11 @@ fun ReminderCard(
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(18.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongPress
+            )
     ) {
         Row(
             modifier = Modifier

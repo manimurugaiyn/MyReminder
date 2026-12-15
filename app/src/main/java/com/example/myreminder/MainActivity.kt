@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.AutoDelete
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -102,7 +103,6 @@ fun MyReminderApp() {
             }
         }
 
-        // Auto-purge old completed and recycled items based on retention days
         val now = System.currentTimeMillis()
         val dayMs = 24L * 60L * 60L * 1000L
         val completedDays = AlertPreferences.getCompletedRetentionDays(context)
@@ -152,13 +152,13 @@ fun MyReminderApp() {
     var importedCandidates by remember { mutableStateOf<List<ImportedReminderCandidate>>(emptyList()) }
     var showImportDialog by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
-    var showClearAllDialog by remember { mutableStateOf(false) }
     var showEmptyRecycleDialog by remember { mutableStateOf(false) }
 
     // Settings & Sound state
     var showSoundSettingsDialog by remember { mutableStateOf(false) }
     var selectedRingtoneTitle by remember { mutableStateOf(AlertPreferences.getRingtoneTitle(context)) }
     var selectedVibration by remember { mutableStateOf(AlertPreferences.getVibrationPattern(context)) }
+    var watchContinuousPulse by remember { mutableStateOf(AlertPreferences.isWatchContinuousPulseEnabled(context)) }
     var completedRetentionDays by remember { mutableStateOf(AlertPreferences.getCompletedRetentionDays(context)) }
     var deletedRetentionDays by remember { mutableStateOf(AlertPreferences.getDeletedRetentionDays(context)) }
 
@@ -498,10 +498,42 @@ fun MyReminderApp() {
                         }
                     }
 
+                    HorizontalDivider(color = DividerGray)
+
+                    // Galaxy Watch 8s continuous pulse toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !watchContinuousPulse
+                                watchContinuousPulse = next
+                                AlertPreferences.setWatchContinuousPulseEnabled(context, next)
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Watch, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Remind Every 8 Seconds on Watch", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text(
+                                "Re-alerts Galaxy Watch every 8s until dismissed or snoozed",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = watchContinuousPulse,
+                            onCheckedChange = { checked ->
+                                watchContinuousPulse = checked
+                                AlertPreferences.setWatchContinuousPulseEnabled(context, checked)
+                            }
+                        )
+                    }
+
                     OutlinedButton(
                         onClick = {
                             FullScreenAlertActivity.stopAlertEffects(context.applicationContext)
-                            FullScreenAlertActivity.startAlertEffects(context.applicationContext)
+                            FullScreenAlertActivity.startAlertEffects(context.applicationContext, -1L)
                             Handler(Looper.getMainLooper()).postDelayed({
                                 FullScreenAlertActivity.stopAlertEffects(context.applicationContext)
                             }, 3_000L)
@@ -581,44 +613,6 @@ fun MyReminderApp() {
                     }
                 ) {
                     Text("Done", fontWeight = FontWeight.Bold, color = AccentBlue)
-                }
-            }
-        )
-    }
-
-    if (showClearAllDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearAllDialog = false },
-            title = { Text("Delete all active reminders?") },
-            text = {
-                Text("All ${activeReminders.size} active reminders will be moved to the Recycle category, where you can restore them anytime before auto-deletion.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            val now = System.currentTimeMillis()
-                            activeReminders.forEach { item ->
-                                AlarmScheduler.cancelReminder(context, item.id)
-                                dao.updateReminder(
-                                    item.copy(
-                                        isDeleted = true,
-                                        deletedAtMillis = now,
-                                        lastModifiedMillis = now
-                                    )
-                                )
-                            }
-                            showClearAllDialog = false
-                            Toast.makeText(context, "Moved ${activeReminders.size} reminders to Recycle", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                ) {
-                    Text("Move to Recycle", color = PastTimeOrange, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearAllDialog = false }) {
-                    Text("Cancel")
                 }
             }
         )
@@ -802,6 +796,20 @@ fun MyReminderApp() {
                     loadReminderIntoDraft(reminder)
                     currentScreen = AppScreen.DETAIL
                 },
+                onMoveToRecycle = { reminder ->
+                    scope.launch {
+                        val now = System.currentTimeMillis()
+                        dao.updateReminder(
+                            reminder.copy(
+                                isDeleted = true,
+                                deletedAtMillis = now,
+                                lastModifiedMillis = now
+                            )
+                        )
+                        AlarmScheduler.cancelReminder(context, reminder.id)
+                        Toast.makeText(context, "Moved to Recycle", Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onRestoreDeleted = { reminder ->
                     scope.launch {
                         val now = System.currentTimeMillis()
@@ -870,11 +878,11 @@ fun MyReminderApp() {
                 onSoundVibrationSettingsClick = {
                     selectedRingtoneTitle = AlertPreferences.getRingtoneTitle(context)
                     selectedVibration = AlertPreferences.getVibrationPattern(context)
+                    watchContinuousPulse = AlertPreferences.isWatchContinuousPulseEnabled(context)
                     completedRetentionDays = AlertPreferences.getCompletedRetentionDays(context)
                     deletedRetentionDays = AlertPreferences.getDeletedRetentionDays(context)
                     showSoundSettingsDialog = true
-                },
-                onClearAllClick = { showClearAllDialog = true }
+                }
             )
         }
 
