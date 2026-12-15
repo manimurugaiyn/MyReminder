@@ -41,17 +41,24 @@ fun HomeScreen(
     selectedCategoryId: Long?,
     showCompleted: Boolean,
     converters: Converters,
+    isImporting: Boolean = false,
     onSelectCategory: (Long?, Boolean) -> Unit,
     onAddCategory: (String) -> Unit,
     onToggleComplete: (ReminderEntity) -> Unit,
     onOpenDetail: (ReminderEntity) -> Unit,
     onQuickSave: (String, Long) -> Unit,
-    onExpandToFullEditor: (String, Boolean, Boolean, Boolean, String?, Long) -> Unit
+    onExpandToFullEditor: (String, Boolean, Boolean, Boolean, String?, Long) -> Unit,
+    onVoiceInputClick: () -> Unit = {},
+    onImportScreenshotsClick: () -> Unit = {},
+    onExportBackupClick: () -> Unit = {},
+    onRestoreBackupClick: () -> Unit = {},
+    onClearAllClick: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var quickText by remember { mutableStateOf("") }
     var showCategorySheet by remember { mutableStateOf(false) }
+    var showOptionsMenu by remember { mutableStateOf(false) }
     var quickCategoryId by remember { mutableStateOf(selectedCategoryId ?: 1L) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
@@ -116,7 +123,9 @@ fun HomeScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { showCategorySheet = true }
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { showCategorySheet = true }
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.List,
@@ -146,12 +155,68 @@ fun HomeScreen(
                                 tint = TextPrimary
                             )
                         }
-                        IconButton(onClick = { showCategorySheet = true }) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = "Options",
-                                tint = TextPrimary
-                            )
+
+                        Box {
+                            IconButton(onClick = { showOptionsMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "More options",
+                                    tint = TextPrimary
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showOptionsMenu,
+                                onDismissRequest = { showOptionsMenu = false },
+                                containerColor = CardWhite
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (isImporting) "Scanning screenshots..." else "Import from screenshots")
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    enabled = !isImporting,
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onImportScreenshotsClick()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export backup") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onExportBackupClick()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Restore backup") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.DownloadForOffline, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onRestoreBackupClick()
+                                    }
+                                )
+                                if (activeReminders.isNotEmpty()) {
+                                    HorizontalDivider(color = DividerGray)
+                                    DropdownMenuItem(
+                                        text = { Text("Delete all active", color = PastTimeOrange) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, tint = PastTimeOrange)
+                                        },
+                                        onClick = {
+                                            showOptionsMenu = false
+                                            onClearAllClick()
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -263,6 +328,9 @@ fun HomeScreen(
                         IconButton(onClick = { showCategorySheet = true }) {
                             Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Category", tint = TextSecondary)
                         }
+                        IconButton(onClick = onVoiceInputClick) {
+                            Icon(Icons.Outlined.Mic, contentDescription = "Voice reminder", tint = AccentBlue)
+                        }
                     }
                 }
             }
@@ -351,7 +419,6 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
-                // All reminders option
                 val totalActive = activeReminders.size
                 CategoryRow(
                     isSelected = !showCompleted && selectedCategoryId == null,
@@ -383,7 +450,6 @@ fun HomeScreen(
                     )
                 }
 
-                // Completed option
                 CategoryRow(
                     isSelected = showCompleted,
                     iconTint = Color(0xFF43A047),

@@ -18,9 +18,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -117,7 +114,6 @@ fun MyReminderApp() {
     var draftCreatedAt by remember { mutableStateOf(System.currentTimeMillis()) }
     var draftLastModified by remember { mutableStateOf(System.currentTimeMillis()) }
 
-    // Handle system Back swipe / Back button so it navigates between screens instead of exiting
     BackHandler(enabled = currentScreen != AppScreen.HOME) {
         currentScreen = when (currentScreen) {
             AppScreen.REPEAT -> AppScreen.EDIT
@@ -127,7 +123,6 @@ fun MyReminderApp() {
         }
     }
 
-    // Screenshot OCR import state
     var importedCandidates by remember { mutableStateOf<List<ImportedReminderCandidate>>(emptyList()) }
     var showImportDialog by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
@@ -301,7 +296,6 @@ fun MyReminderApp() {
         }
     }
 
-    // Export / Import JSON backup so reminders can be preserved across reinstalls
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
@@ -477,152 +471,93 @@ fun MyReminderApp() {
 
     when (currentScreen) {
         AppScreen.HOME -> {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Surface(
-                    color = CardWhite,
-                    shadowElevation = 1.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilledTonalButton(
-                            onClick = { launchVoiceReminder() },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Default.Mic, contentDescription = "Voice Reminder", modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Voice", fontSize = 12.sp, maxLines = 1)
+            HomeScreen(
+                activeReminders = activeReminders,
+                completedReminders = completedReminders,
+                categories = categories,
+                selectedCategoryId = selectedCategoryId,
+                showCompleted = showCompleted,
+                converters = converters,
+                isImporting = isImporting,
+                onSelectCategory = { catId, completedFlag ->
+                    selectedCategoryId = catId
+                    showCompleted = completedFlag
+                },
+                onAddCategory = { name ->
+                    scope.launch {
+                        val newId = dao.insertCategory(
+                            CategoryEntity(
+                                name = name.trim(),
+                                colorHex = 0xFF7E57C2,
+                                iconType = "BELL"
+                            )
+                        )
+                        selectedCategoryId = newId
+                        showCompleted = false
+                    }
+                },
+                onToggleComplete = { reminder ->
+                    scope.launch {
+                        val nextCompleted = !reminder.isCompleted
+                        val updated = reminder.copy(
+                            isCompleted = nextCompleted,
+                            lastModifiedMillis = System.currentTimeMillis()
+                        )
+                        dao.updateReminder(updated)
+                        if (nextCompleted) {
+                            AlarmScheduler.cancelReminder(context, updated.id)
+                        } else if (updated.triggerTimeMillis != null) {
+                            AlarmScheduler.scheduleReminder(context, updated)
                         }
-
-                        FilledTonalButton(
-                            onClick = { screenshotPickerLauncher.launch("image/*") },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            enabled = !isImporting,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Import Screenshots", modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (isImporting) "Scanning..." else "Import", fontSize = 12.sp, maxLines = 1)
-                        }
-
-                        IconButton(
-                            onClick = { exportBackupLauncher.launch("myreminder_backup.json") },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = "Export Backup", tint = AccentBlue, modifier = Modifier.size(20.dp))
-                        }
-
-                        IconButton(
-                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(Icons.Default.DownloadForOffline, contentDescription = "Restore Backup", tint = AccentBlue, modifier = Modifier.size(20.dp))
-                        }
-
-                        if (activeReminders.isNotEmpty()) {
-                            IconButton(
-                                onClick = { showClearAllDialog = true },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(Icons.Default.DeleteSweep, contentDescription = "Clear All", tint = PastTimeOrange, modifier = Modifier.size(20.dp))
+                    }
+                },
+                onOpenDetail = { reminder ->
+                    loadReminderIntoDraft(reminder)
+                    currentScreen = AppScreen.DETAIL
+                },
+                onQuickSave = { rawInput, catId ->
+                    if (rawInput.isNotBlank()) {
+                        val (parsedTitle, parsedTime) = ReminderImporter.parseVoiceInput(rawInput)
+                        scope.launch {
+                            val entity = ReminderEntity(
+                                title = parsedTitle.ifBlank { rawInput.trim() },
+                                triggerTimeMillis = parsedTime,
+                                categoryId = catId,
+                                alertStrength = AlertStrength.STRONG.name
+                            )
+                            val newId = dao.insertReminder(entity)
+                            if (parsedTime != null && parsedTime > System.currentTimeMillis()) {
+                                AlarmScheduler.scheduleReminder(context, entity.copy(id = newId))
+                                val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
+                                Toast.makeText(context, "Scheduled for ${fmt.format(Date(parsedTime))}", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
-                }
-
-                Box(modifier = Modifier.weight(1f)) {
-                    HomeScreen(
-                        activeReminders = activeReminders,
-                        completedReminders = completedReminders,
-                        categories = categories,
-                        selectedCategoryId = selectedCategoryId,
-                        showCompleted = showCompleted,
-                        converters = converters,
-                        onSelectCategory = { catId, completedFlag ->
-                            selectedCategoryId = catId
-                            showCompleted = completedFlag
-                        },
-                        onAddCategory = { name ->
-                            scope.launch {
-                                val newId = dao.insertCategory(
-                                    CategoryEntity(
-                                        name = name.trim(),
-                                        colorHex = 0xFF7E57C2,
-                                        iconType = "BELL"
-                                    )
-                                )
-                                selectedCategoryId = newId
-                                showCompleted = false
-                            }
-                        },
-                        onToggleComplete = { reminder ->
-                            scope.launch {
-                                val nextCompleted = !reminder.isCompleted
-                                val updated = reminder.copy(
-                                    isCompleted = nextCompleted,
-                                    lastModifiedMillis = System.currentTimeMillis()
-                                )
-                                dao.updateReminder(updated)
-                                if (nextCompleted) {
-                                    AlarmScheduler.cancelReminder(context, updated.id)
-                                } else if (updated.triggerTimeMillis != null) {
-                                    AlarmScheduler.scheduleReminder(context, updated)
-                                }
-                            }
-                        },
-                        onOpenDetail = { reminder ->
-                            loadReminderIntoDraft(reminder)
-                            currentScreen = AppScreen.DETAIL
-                        },
-                        onQuickSave = { rawInput, catId ->
-                            if (rawInput.isNotBlank()) {
-                                // Natural-language quick add: e.g. "Pay electricity tomorrow at 9 am"
-                                val (parsedTitle, parsedTime) = ReminderImporter.parseVoiceInput(rawInput)
-                                scope.launch {
-                                    val entity = ReminderEntity(
-                                        title = parsedTitle.ifBlank { rawInput.trim() },
-                                        triggerTimeMillis = parsedTime,
-                                        categoryId = catId,
-                                        alertStrength = AlertStrength.STRONG.name
-                                    )
-                                    val newId = dao.insertReminder(entity)
-                                    if (parsedTime != null && parsedTime > System.currentTimeMillis()) {
-                                        AlarmScheduler.scheduleReminder(context, entity.copy(id = newId))
-                                        val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
-                                        Toast.makeText(context, "Scheduled for ${fmt.format(Date(parsedTime))}", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        },
-                        onExpandToFullEditor = { title, addChecklist, addTime, addPlace, imgUri, catId ->
-                            val defaultTime = if (addTime) {
-                                Calendar.getInstance().apply {
-                                    add(Calendar.HOUR_OF_DAY, 1)
-                                    set(Calendar.MINUTE, 0)
-                                    set(Calendar.SECOND, 0)
-                                }.timeInMillis
-                            } else null
-                            val initialItems = if (addChecklist) listOf(ChecklistItem(text = "")) else emptyList()
-                            openNewReminder(
-                                initialTitle = title,
-                                initialChecklist = initialItems,
-                                initialTimeMillis = defaultTime,
-                                initialPlace = if (addPlace) " " else "",
-                                initialImageUri = imgUri,
-                                initialCategoryId = catId
-                            )
-                        }
+                },
+                onExpandToFullEditor = { title, addChecklist, addTime, addPlace, imgUri, catId ->
+                    val defaultTime = if (addTime) {
+                        Calendar.getInstance().apply {
+                            add(Calendar.HOUR_OF_DAY, 1)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                        }.timeInMillis
+                    } else null
+                    val initialItems = if (addChecklist) listOf(ChecklistItem(text = "")) else emptyList()
+                    openNewReminder(
+                        initialTitle = title,
+                        initialChecklist = initialItems,
+                        initialTimeMillis = defaultTime,
+                        initialPlace = if (addPlace) " " else "",
+                        initialImageUri = imgUri,
+                        initialCategoryId = catId
                     )
-                }
-            }
+                },
+                onVoiceInputClick = { launchVoiceReminder() },
+                onImportScreenshotsClick = { screenshotPickerLauncher.launch("image/*") },
+                onExportBackupClick = { exportBackupLauncher.launch("myreminder_backup.json") },
+                onRestoreBackupClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                onClearAllClick = { showClearAllDialog = true }
+            )
         }
 
         AppScreen.EDIT -> {
