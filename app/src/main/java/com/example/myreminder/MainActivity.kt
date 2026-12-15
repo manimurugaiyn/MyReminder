@@ -129,7 +129,6 @@ fun MyReminderApp(
     val deletedReminders by dao.getDeletedReminders().collectAsState(initial = emptyList())
     val categories by dao.getAllCategories().collectAsState(initial = emptyList())
 
-    // Refresh home screen widget whenever active reminders change
     LaunchedEffect(activeReminders) {
         ReminderWidgetProvider.updateAllWidgets(context)
     }
@@ -140,7 +139,6 @@ fun MyReminderApp(
     var showRecycle by remember { mutableStateOf(false) }
     var focusQuickAddTrigger by remember { mutableStateOf(if (initialOpenQuickAdd) 1 else 0) }
 
-    // Draft / Editing state
     var editingId by remember { mutableStateOf<Long?>(null) }
     var draftTitle by remember { mutableStateOf("") }
     var draftChecklist by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
@@ -195,7 +193,6 @@ fun MyReminderApp(
     var showEmptyRecycleDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
-    // Settings & Sound state
     var showSoundSettingsDialog by remember { mutableStateOf(false) }
     var selectedRingtoneTitle by remember { mutableStateOf(AlertPreferences.getRingtoneTitle(context)) }
     var selectedVibration by remember { mutableStateOf(AlertPreferences.getVibrationPattern(context)) }
@@ -452,6 +449,15 @@ fun MyReminderApp(
     }
 
     if (showAboutDialog) {
+        val aboutFeaturesText = listOf(
+            "• Custom categories, checklists & recurring rules",
+            "• Light, Medium & Strong full-screen alerts",
+            "• Custom ringtone, vibration & Galaxy Watch 8s pulse",
+            "• Voice dictation & screenshot OCR migration",
+            "• Recycle Bin with auto-delete retention & JSON backup",
+            "• Home Screen Widget with Quick Add"
+        ).joinToString(separator = Character.toString(10.toChar()))
+
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
             title = { Text("About MyReminder", fontWeight = FontWeight.Bold) },
@@ -476,17 +482,7 @@ fun MyReminderApp(
                         color = TextPrimary
                     )
                     Text(
-                        text = "• Custom categories, checklists & recurring rules
-" +
-                                "• Light, Medium & Strong full-screen alerts
-" +
-                                "• Custom ringtone, vibration & Galaxy Watch 8s pulse
-" +
-                                "• Voice dictation & screenshot OCR migration
-" +
-                                "• Recycle Bin with auto-delete retention & JSON backup
-" +
-                                "• Home Screen Widget with Quick Add",
+                        text = aboutFeaturesText,
                         fontSize = 13.sp,
                         color = TextSecondary
                     )
@@ -1079,18 +1075,19 @@ fun MyReminderApp(
                 },
                 onEdit = { currentScreen = AppScreen.EDIT },
                 onShare = {
+                    val newline = Character.toString(10.toChar())
                     val shareText = buildString {
                         append(draftTitle)
                         if (draftChecklist.isNotEmpty()) {
-                            append("\n")
+                            append(newline)
                             draftChecklist.forEach {
                                 append(if (it.isChecked) "[x] " else "[ ] ")
-                                append(it.text).append("\n")
+                                append(it.text).append(newline)
                             }
                         }
                         draftTriggerMillis?.let {
                             val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
-                            append("\nTime: ").append(fmt.format(Date(it)))
+                            append(newline).append("Time: ").append(fmt.format(Date(it)))
                         }
                     }
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
