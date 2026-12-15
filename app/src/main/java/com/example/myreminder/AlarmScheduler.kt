@@ -23,6 +23,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -41,211 +42,202 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 
-enum class VibrationPatternOption(
-    val id: String,
-    val label: String,
-    val timings: LongArray
-) {
-    STANDARD("STANDARD", "Standard Pulse", longArrayOf(0, 500, 400, 500)),
-    HEARTBEAT("HEARTBEAT", "Heartbeat", longArrayOf(0, 200, 150, 200, 600)),
-    LONG_URGENT("LONG_URGENT", "Long Urgent", longArrayOf(0, 900, 300, 900)),
-    RAPID_BUZZ("RAPID_BUZZ", "Rapid Buzz", longArrayOf(0, 150, 120, 150, 120, 150, 400)),
+enum class VibrationPatternOption(val id: String, val label: String, val timings: LongArray) {
+    STANDARD("STANDARD", "Standard Pulse", longArrayOf(0, 500, 400, 500, 800)),
+    HEARTBEAT("HEARTBEAT", "Heartbeat", longArrayOf(0, 200, 150, 200, 900)),
+    LONG_URGENT("LONG_URGENT", "Long Urgent", longArrayOf(0, 1000, 500, 1000, 500)),
+    RAPID_BUZZ("RAPID_BUZZ", "Rapid Buzz", longArrayOf(0, 180, 120, 180, 120, 180, 700)),
     NONE("NONE", "No Vibration", longArrayOf(0));
 
     companion object {
-        fun fromId(id: String?): VibrationPatternOption {
-            return entries.firstOrNull { it.id == id } ?: STANDARD
-        }
+        fun fromId(id: String?): VibrationPatternOption =
+            entries.firstOrNull { it.id == id } ?: STANDARD
     }
 }
 
 object AlertPreferences {
     private const val PREFS_NAME = "myreminder_alert_prefs"
     private const val KEY_RINGTONE_URI = "ringtone_uri"
-    private const val KEY_RINGTONE_SILENT = "ringtone_silent"
-    private const val KEY_VIBRATION_PATTERN = "vibration_pattern"
-    private const val KEY_WATCH_CONTINUOUS = "watch_continuous_pulse"
-    private const val KEY_COMPLETED_RETENTION_DAYS = "completed_retention_days"
-    private const val KEY_DELETED_RETENTION_DAYS = "deleted_retention_days"
-
-    fun isRingtoneSilent(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_RINGTONE_SILENT, false)
-    }
+    private const val KEY_VIBRATION_ID = "vibration_pattern_id"
+    private const val KEY_WATCH_PULSE = "watch_continuous_pulse"
+    private const val KEY_COMPLETED_DAYS = "completed_retention_days"
+    private const val KEY_DELETED_DAYS = "deleted_retention_days"
 
     fun getRingtoneUri(context: Context): Uri? {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_RINGTONE_SILENT, false)) return null
-        val saved = prefs.getString(KEY_RINGTONE_URI, null)
-        if (!saved.isNullOrBlank()) {
-            return Uri.parse(saved)
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_RINGTONE_URI, null)
+        return when {
+            raw == null -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            raw.isEmpty() -> null
+            else -> Uri.parse(raw)
         }
-        return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
     }
 
     fun setRingtoneUri(context: Context, uri: Uri?) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().apply {
-            if (uri == null) {
-                putBoolean(KEY_RINGTONE_SILENT, true)
-                remove(KEY_RINGTONE_URI)
-            } else {
-                putBoolean(KEY_RINGTONE_SILENT, false)
-                putString(KEY_RINGTONE_URI, uri.toString())
-            }
-            apply()
-        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RINGTONE_URI, uri?.toString() ?: "")
+            .apply()
     }
 
     fun getRingtoneTitle(context: Context): String {
-        if (isRingtoneSilent(context)) return "Silent"
-        val uri = getRingtoneUri(context) ?: return "Default Alarm"
+        val uri = getRingtoneUri(context) ?: return "Silent"
         return try {
-            val ringtone = RingtoneManager.getRingtone(context, uri)
-            ringtone?.getTitle(context)?.takeIf { it.isNotBlank() } ?: "Custom Ringtone"
+            RingtoneManager.getRingtone(context, uri)?.getTitle(context) ?: "Default Alarm"
         } catch (_: Exception) {
             "Default Alarm"
         }
     }
 
     fun getVibrationPattern(context: Context): VibrationPatternOption {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return VibrationPatternOption.fromId(prefs.getString(KEY_VIBRATION_PATTERN, null))
+        val id = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_VIBRATION_ID, VibrationPatternOption.STANDARD.id)
+        return VibrationPatternOption.fromId(id)
     }
 
     fun setVibrationPattern(context: Context, option: VibrationPatternOption) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_VIBRATION_PATTERN, option.id).apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_VIBRATION_ID, option.id)
+            .apply()
     }
 
-    fun isWatchContinuousPulseEnabled(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_WATCH_CONTINUOUS, false)
-    }
+    fun isWatchContinuousPulseEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WATCH_PULSE, false)
 
     fun setWatchContinuousPulseEnabled(context: Context, enabled: Boolean) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_WATCH_CONTINUOUS, enabled).apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_WATCH_PULSE, enabled)
+            .apply()
     }
 
-    fun getCompletedRetentionDays(context: Context): Int {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getInt(KEY_COMPLETED_RETENTION_DAYS, 30)
-    }
+    fun getCompletedRetentionDays(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_COMPLETED_DAYS, 30)
 
     fun setCompletedRetentionDays(context: Context, days: Int) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putInt(KEY_COMPLETED_RETENTION_DAYS, days).apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_COMPLETED_DAYS, days)
+            .apply()
     }
 
-    fun getDeletedRetentionDays(context: Context): Int {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getInt(KEY_DELETED_RETENTION_DAYS, 30)
-    }
+    fun getDeletedRetentionDays(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_DELETED_DAYS, 30)
 
     fun setDeletedRetentionDays(context: Context, days: Int) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putInt(KEY_DELETED_RETENTION_DAYS, days).apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_DELETED_DAYS, days)
+            .apply()
     }
 }
 
 object AlarmScheduler {
-    const val CHANNEL_LIGHT = "reminder_light_v9"
-    const val CHANNEL_MEDIUM = "reminder_medium_v9"
-    const val CHANNEL_STRONG = "reminder_strong_v9"
+    const val CHANNEL_LIGHT = "reminder_light_v8"
+    const val CHANNEL_MEDIUM = "reminder_medium_v8"
+    const val CHANNEL_STRONG = "reminder_strong_v8"
 
-    const val ACTION_TRIGGER = "com.example.myreminder.ACTION_TRIGGER"
+    const val ACTION_FIRE_REMINDER = "com.example.myreminder.ACTION_FIRE_REMINDER"
     const val ACTION_DISMISS = "com.example.myreminder.ACTION_DISMISS"
     const val ACTION_SNOOZE = "com.example.myreminder.ACTION_SNOOZE"
     const val ACTION_WATCH_PULSE = "com.example.myreminder.ACTION_WATCH_PULSE"
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
-    const val EXTRA_PULSE_COUNT = "extra_pulse_count"
 
-    private const val WATCH_PULSE_INTERVAL_MS = 8_000L
-    private const val MAX_WATCH_PULSES = 22
+    fun createNotificationChannels(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            val soundUri = AlertPreferences.getRingtoneUri(context)
+            val vibOption = AlertPreferences.getVibrationPattern(context)
+
+            val alarmAudioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            val notifAudioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            val light = NotificationChannel(
+                CHANNEL_LIGHT,
+                "Light Reminders",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Standard reminder notifications"
+                enableVibration(vibOption != VibrationPatternOption.NONE)
+                if (vibOption != VibrationPatternOption.NONE) {
+                    vibrationPattern = vibOption.timings
+                }
+                setSound(soundUri, notifAudioAttrs)
+                setBypassDnd(false)
+            }
+
+            val medium = NotificationChannel(
+                CHANNEL_MEDIUM,
+                "Medium Reminders",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High priority reminder alerts"
+                enableVibration(vibOption != VibrationPatternOption.NONE)
+                if (vibOption != VibrationPatternOption.NONE) {
+                    vibrationPattern = vibOption.timings
+                }
+                setSound(soundUri, notifAudioAttrs)
+                setBypassDnd(false)
+            }
+
+            val strong = NotificationChannel(
+                CHANNEL_STRONG,
+                "Strong Alarm Reminders",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alarm-grade reminder alerts"
+                enableVibration(vibOption != VibrationPatternOption.NONE)
+                if (vibOption != VibrationPatternOption.NONE) {
+                    vibrationPattern = vibOption.timings
+                }
+                setSound(soundUri, alarmAudioAttrs)
+                setBypassDnd(false)
+            }
+
+            nm.createNotificationChannel(light)
+            nm.createNotificationChannel(medium)
+            nm.createNotificationChannel(strong)
+        }
+    }
 
     fun isDoNotDisturbActive(context: Context): Boolean {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val filter = nm.currentInterruptionFilter
         return filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
-                filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+            filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
     }
 
-    fun isPhoneMutedOrVibrateOnly(context: Context): Boolean {
+    fun isRingerSilentOrVibrate(context: Context): Boolean {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         return am.ringerMode != AudioManager.RINGER_MODE_NORMAL
     }
 
-    fun createNotificationChannels(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val soundUri = AlertPreferences.getRingtoneUri(context)
-            val vibOption = AlertPreferences.getVibrationPattern(context)
-
-            val audioAttrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-
-            val lightChannel = NotificationChannel(
-                CHANNEL_LIGHT,
-                "Light Reminders",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Gentle reminder alerts"
-                enableVibration(vibOption != VibrationPatternOption.NONE)
-                if (vibOption != VibrationPatternOption.NONE) {
-                    vibrationPattern = vibOption.timings
-                }
-                setBypassDnd(false)
-                setSound(soundUri, audioAttrs)
-            }
-
-            val mediumChannel = NotificationChannel(
-                CHANNEL_MEDIUM,
-                "Medium Reminders",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Standard high-priority reminders"
-                enableVibration(vibOption != VibrationPatternOption.NONE)
-                if (vibOption != VibrationPatternOption.NONE) {
-                    vibrationPattern = vibOption.timings
-                }
-                setBypassDnd(false)
-                setSound(soundUri, audioAttrs)
-            }
-
-            val strongChannel = NotificationChannel(
-                CHANNEL_STRONG,
-                "Strong Reminders",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Loud continuous reminders for phone & watch"
-                enableVibration(vibOption != VibrationPatternOption.NONE)
-                if (vibOption != VibrationPatternOption.NONE) {
-                    vibrationPattern = vibOption.timings
-                }
-                setBypassDnd(false)
-                setSound(soundUri, audioAttrs)
-            }
-
-            nm.createNotificationChannels(listOf(lightChannel, mediumChannel, strongChannel))
-        }
-    }
-
     fun scheduleReminder(context: Context, reminder: ReminderEntity) {
-        val triggerTime = reminder.triggerTimeMillis ?: return
-        if (reminder.isCompleted || reminder.isDeleted) return
-
+        val triggerMillis = reminder.triggerTimeMillis ?: return
+        if (reminder.isCompleted || reminder.isDeleted) {
+            cancelReminder(context, reminder.id)
+            return
+        }
         val now = System.currentTimeMillis()
-        if (triggerTime <= now) {
+        if (triggerMillis <= now) {
             return
         }
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, AlarmReceiver::class.java).apply {
-            action = ACTION_TRIGGER
+            action = ACTION_FIRE_REMINDER
             putExtra(EXTRA_REMINDER_ID, reminder.id)
         }
         val pendingIntent = PendingIntent.getBroadcast(
@@ -255,53 +247,70 @@ object AlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val strength = AlertStrength.fromName(reminder.alertStrength)
-        if (strength == AlertStrength.STRONG) {
-            val showIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_REMINDER_ID, reminder.id)
-            }
-            val showPending = PendingIntent.getActivity(
-                context,
-                reminder.id.toInt() + 10000,
-                showIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val clockInfo = AlarmManager.AlarmClockInfo(triggerTime, showPending)
-            alarmManager.setAlarmClock(clockInfo, pendingIntent)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (alarmManager.canScheduleExactAlarms()) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+        val showIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_REMINDER_ID, reminder.id)
+        }
+        val showPendingIntent = PendingIntent.getActivity(
+            context,
+            reminder.id.toInt() + 50000,
+            showIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pendingIntent)
             } else {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                val info = AlarmManager.AlarmClockInfo(triggerMillis, showPendingIntent)
+                alarmManager.setAlarmClock(info, pendingIntent)
             }
-        } else {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pendingIntent)
         }
     }
 
-    fun scheduleWatchPulse(context: Context, reminderId: Long, nextPulseCount: Int) {
-        if (!AlertPreferences.isWatchContinuousPulseEnabled(context)) return
-        if (nextPulseCount > MAX_WATCH_PULSES) return
+    fun cancelReminder(context: Context, reminderId: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = ACTION_FIRE_REMINDER
+            putExtra(EXTRA_REMINDER_ID, reminderId)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            reminderId.toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pendingIntent)
+        cancelWatchPulse(context, reminderId)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(reminderId.toInt())
+        FullScreenAlertActivity.stopAlertEffects(context)
+    }
 
+    fun scheduleWatchPulse(context: Context, reminderId: Long) {
+        if (!AlertPreferences.isWatchContinuousPulseEnabled(context)) return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             action = ACTION_WATCH_PULSE
             putExtra(EXTRA_REMINDER_ID, reminderId)
-            putExtra(EXTRA_PULSE_COUNT, nextPulseCount)
         }
-        val pendingIntent = PendingIntent.getBroadcast(
+        val pi = PendingIntent.getBroadcast(
             context,
-            reminderId.toInt() + 60000,
+            reminderId.toInt() + 90000,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        val nextAt = System.currentTimeMillis() + WATCH_PULSE_INTERVAL_MS
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextAt, pendingIntent)
-        } else {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextAt, pendingIntent)
+        val nextPulse = System.currentTimeMillis() + 8_000L
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextPulse, pi)
+            } else {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextPulse, pi)
+            }
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextPulse, pi)
         }
     }
 
@@ -311,221 +320,178 @@ object AlarmScheduler {
             action = ACTION_WATCH_PULSE
             putExtra(EXTRA_REMINDER_ID, reminderId)
         }
-        val pendingIntent = PendingIntent.getBroadcast(
+        val pi = PendingIntent.getBroadcast(
             context,
-            reminderId.toInt() + 60000,
+            reminderId.toInt() + 90000,
             intent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        if (pendingIntent != null) {
-            alarmManager.cancel(pendingIntent)
-            pendingIntent.cancel()
-        }
+        alarmManager.cancel(pi)
     }
 
-    fun cancelReminder(context: Context, reminderId: Long) {
-        cancelWatchPulse(context, reminderId)
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(context, AlarmReceiver::class.java).apply {
-            action = ACTION_TRIGGER
-            putExtra(EXTRA_REMINDER_ID, reminderId)
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            context,
-            reminderId.toInt(),
-            intent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pendingIntent != null) {
-            alarmManager.cancel(pendingIntent)
-            pendingIntent.cancel()
-        }
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(reminderId.toInt())
-        FullScreenAlertActivity.stopAlertEffects(context)
-    }
-
-    fun computeNextTriggerMillis(currentTriggerMillis: Long, rule: RepeatRule): Long? {
-        if (rule.unit == RepeatUnit.NONE) return null
-
+    fun computeNextTriggerMillis(currentTrigger: Long, rule: RepeatRule): Long? {
+        if (rule.unit == RepeatUnit.NONE || rule.interval <= 0) return null
         val now = System.currentTimeMillis()
-        val cal = Calendar.getInstance().apply { timeInMillis = currentTriggerMillis }
-        val interval = rule.interval.coerceAtLeast(1)
-        val targetHour = cal.get(Calendar.HOUR_OF_DAY)
-        val targetMinute = cal.get(Calendar.MINUTE)
-        val targetSecond = cal.get(Calendar.SECOND)
+        val cal = Calendar.getInstance().apply { timeInMillis = currentTrigger }
+        val origHour = cal.get(Calendar.HOUR_OF_DAY)
+        val origMin = cal.get(Calendar.MINUTE)
+        val origSec = cal.get(Calendar.SECOND)
 
-        fun applyTime(c: Calendar) {
-            c.set(Calendar.HOUR_OF_DAY, targetHour)
-            c.set(Calendar.MINUTE, targetMinute)
-            c.set(Calendar.SECOND, targetSecond)
-            c.set(Calendar.MILLISECOND, 0)
+        fun applyOriginalTime(target: Calendar) {
+            target.set(Calendar.HOUR_OF_DAY, origHour)
+            target.set(Calendar.MINUTE, origMin)
+            target.set(Calendar.SECOND, origSec)
+            target.set(Calendar.MILLISECOND, 0)
         }
 
-        var nextMillis: Long? = null
-        var safetySteps = 0
-
-        while ((nextMillis == null || nextMillis <= now) && safetySteps < 500) {
-            safetySteps++
+        var safetyCounter = 0
+        while (cal.timeInMillis <= now && safetyCounter < 500) {
+            safetyCounter++
             when (rule.unit) {
                 RepeatUnit.NONE -> return null
-                RepeatUnit.MINUTE -> cal.add(Calendar.MINUTE, interval)
-                RepeatUnit.HOUR -> cal.add(Calendar.HOUR_OF_DAY, interval)
-                RepeatUnit.DAY -> cal.add(Calendar.DAY_OF_YEAR, interval)
+                RepeatUnit.MINUTE -> cal.add(Calendar.MINUTE, rule.interval)
+                RepeatUnit.HOUR -> cal.add(Calendar.HOUR_OF_DAY, rule.interval)
+                RepeatUnit.DAY -> cal.add(Calendar.DAY_OF_YEAR, rule.interval)
                 RepeatUnit.WEEK -> {
-                    if (rule.weekDays.isEmpty()) {
-                        cal.add(Calendar.WEEK_OF_YEAR, interval)
+                    val days = rule.weekDays.sorted()
+                    if (days.isEmpty()) {
+                        cal.add(Calendar.WEEK_OF_YEAR, rule.interval)
                     } else {
-                        var found = false
-                        for (i in 1..28) {
-                            cal.add(Calendar.DAY_OF_YEAR, 1)
-                            val dow = cal.get(Calendar.DAY_OF_WEEK)
-                            if (rule.weekDays.contains(dow)) {
-                                found = true
-                                break
-                            }
+                        val currentDow = cal.get(Calendar.DAY_OF_WEEK)
+                        val nextSameWeek = days.firstOrNull { it > currentDow }
+                        if (nextSameWeek != null) {
+                            cal.add(Calendar.DAY_OF_YEAR, nextSameWeek - currentDow)
+                        } else {
+                            val firstDow = days.first()
+                            val daysToEndOfWeek = Calendar.SATURDAY - currentDow
+                            cal.add(Calendar.DAY_OF_YEAR, daysToEndOfWeek + 1 + (rule.interval - 1) * 7 + (firstDow - 1))
                         }
-                        if (!found) cal.add(Calendar.WEEK_OF_YEAR, interval)
                     }
+                    applyOriginalTime(cal)
                 }
                 RepeatUnit.MONTH -> {
                     when (rule.monthlyMode) {
                         MonthlyMode.DAY_OF_MONTH -> {
-                            val origDay = cal.get(Calendar.DAY_OF_MONTH)
-                            cal.add(Calendar.MONTH, interval)
+                            val targetDay = cal.get(Calendar.DAY_OF_MONTH)
+                            cal.add(Calendar.MONTH, rule.interval)
                             val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                            cal.set(Calendar.DAY_OF_MONTH, origDay.coerceAtMost(maxDay))
+                            cal.set(Calendar.DAY_OF_MONTH, targetDay.coerceAtMost(maxDay))
                         }
                         MonthlyMode.NTH_WEEKDAY -> {
                             val dow = cal.get(Calendar.DAY_OF_WEEK)
-                            val weekOfMonth = cal.get(Calendar.DAY_OF_WEEK_IN_MONTH)
-                            cal.add(Calendar.MONTH, interval)
+                            val nth = ((cal.get(Calendar.DAY_OF_MONTH) - 1) / 7) + 1
+                            cal.add(Calendar.MONTH, rule.interval)
                             cal.set(Calendar.DAY_OF_MONTH, 1)
-                            var matches = 0
+                            val firstDow = cal.get(Calendar.DAY_OF_WEEK)
+                            val offset = (dow - firstDow + 7) % 7
+                            var targetDay = 1 + offset + (nth - 1) * 7
                             val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                            for (d in 1..maxDay) {
-                                cal.set(Calendar.DAY_OF_MONTH, d)
-                                if (cal.get(Calendar.DAY_OF_WEEK) == dow) {
-                                    matches++
-                                    if (matches == weekOfMonth) break
-                                }
-                            }
+                            while (targetDay > maxDay) targetDay -= 7
+                            cal.set(Calendar.DAY_OF_MONTH, targetDay)
                         }
                         MonthlyMode.SPECIFIC_DATES -> {
-                            val dates = rule.monthlyDates.sorted()
+                            val dates = rule.specificMonthDates.sorted()
                             if (dates.isEmpty()) {
-                                cal.add(Calendar.MONTH, interval)
+                                cal.add(Calendar.MONTH, rule.interval)
                             } else {
-                                val currentDay = cal.get(Calendar.DAY_OF_MONTH)
-                                val nextInMonth = dates.firstOrNull { it > currentDay }
-                                if (nextInMonth != null) {
+                                val curDay = cal.get(Calendar.DAY_OF_MONTH)
+                                val nextSameMonth = dates.firstOrNull { it > curDay }
+                                if (nextSameMonth != null) {
                                     val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                                    cal.set(Calendar.DAY_OF_MONTH, nextInMonth.coerceAtMost(maxDay))
+                                    cal.set(Calendar.DAY_OF_MONTH, nextSameMonth.coerceAtMost(maxDay))
                                 } else {
-                                    cal.add(Calendar.MONTH, interval)
+                                    cal.add(Calendar.MONTH, rule.interval)
                                     val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
                                     cal.set(Calendar.DAY_OF_MONTH, dates.first().coerceAtMost(maxDay))
                                 }
                             }
                         }
                     }
+                    applyOriginalTime(cal)
                 }
                 RepeatUnit.YEAR -> {
                     when (rule.yearlyMode) {
                         YearlyMode.DATE_OF_YEAR -> {
-                            val origMonth = cal.get(Calendar.MONTH)
-                            val origDay = cal.get(Calendar.DAY_OF_MONTH)
-                            cal.add(Calendar.YEAR, interval)
-                            cal.set(Calendar.MONTH, origMonth)
+                            val targetMonth = cal.get(Calendar.MONTH)
+                            val targetDay = cal.get(Calendar.DAY_OF_MONTH)
+                            cal.add(Calendar.YEAR, rule.interval)
+                            cal.set(Calendar.MONTH, targetMonth)
                             val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                            cal.set(Calendar.DAY_OF_MONTH, origDay.coerceAtMost(maxDay))
-                            applyTime(cal)
+                            cal.set(Calendar.DAY_OF_MONTH, targetDay.coerceAtMost(maxDay))
                         }
                         YearlyMode.NTH_WEEKDAY_OF_MONTH -> {
-                            val origMonth = cal.get(Calendar.MONTH)
+                            val targetMonth = cal.get(Calendar.MONTH)
                             val dow = cal.get(Calendar.DAY_OF_WEEK)
-                            val weekOfMonth = cal.get(Calendar.DAY_OF_WEEK_IN_MONTH)
-                            cal.add(Calendar.YEAR, interval)
-                            cal.set(Calendar.MONTH, origMonth)
+                            val nth = ((cal.get(Calendar.DAY_OF_MONTH) - 1) / 7) + 1
+                            cal.add(Calendar.YEAR, rule.interval)
+                            cal.set(Calendar.MONTH, targetMonth)
                             cal.set(Calendar.DAY_OF_MONTH, 1)
-                            var matches = 0
+                            val firstDow = cal.get(Calendar.DAY_OF_WEEK)
+                            val offset = (dow - firstDow + 7) % 7
+                            var targetDay = 1 + offset + (nth - 1) * 7
                             val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                            for (d in 1..maxDay) {
-                                cal.set(Calendar.DAY_OF_MONTH, d)
-                                if (cal.get(Calendar.DAY_OF_WEEK) == dow) {
-                                    matches++
-                                    if (matches == weekOfMonth) break
-                                }
-                            }
-                            applyTime(cal)
+                            while (targetDay > maxDay) targetDay -= 7
+                            cal.set(Calendar.DAY_OF_MONTH, targetDay)
                         }
                         YearlyMode.SPECIFIC_MONTHS -> {
+                            val targetDay = cal.get(Calendar.DAY_OF_MONTH)
                             val months = rule.yearlyMonths.sorted()
-                            val origDay = cal.get(Calendar.DAY_OF_MONTH)
                             if (months.isEmpty()) {
-                                cal.add(Calendar.YEAR, interval)
+                                cal.add(Calendar.YEAR, rule.interval)
                             } else {
-                                val currentMonth = cal.get(Calendar.MONTH)
-                                val nextInYear = months.firstOrNull { it > currentMonth }
-                                if (nextInYear != null) {
-                                    cal.set(Calendar.DAY_OF_MONTH, 1)
-                                    cal.set(Calendar.MONTH, nextInYear)
-                                    val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                                    cal.set(Calendar.DAY_OF_MONTH, origDay.coerceAtMost(maxDay))
+                                val curMonth = cal.get(Calendar.MONTH)
+                                val nextSameYear = months.firstOrNull { it > curMonth }
+                                if (nextSameYear != null) {
+                                    cal.set(Calendar.MONTH, nextSameYear)
                                 } else {
-                                    cal.add(Calendar.YEAR, interval)
-                                    cal.set(Calendar.DAY_OF_MONTH, 1)
+                                    cal.add(Calendar.YEAR, rule.interval)
                                     cal.set(Calendar.MONTH, months.first())
-                                    val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                                    cal.set(Calendar.DAY_OF_MONTH, origDay.coerceAtMost(maxDay))
                                 }
+                                val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+                                cal.set(Calendar.DAY_OF_MONTH, targetDay.coerceAtMost(maxDay))
                             }
-                            applyTime(cal)
                         }
                     }
+                    applyOriginalTime(cal)
                 }
             }
-            nextMillis = cal.timeInMillis
         }
 
-        if (nextMillis == null || nextMillis <= now) return null
-
-        if (rule.durationType == RepeatDurationType.UNTIL && rule.untilDateMillis != null) {
-            if (nextMillis > rule.untilDateMillis) return null
+        val nextMillis = cal.timeInMillis
+        if (nextMillis <= now) return null
+        if (rule.durationType == RepeatDurationType.UNTIL && rule.untilDateMillis != null && nextMillis > rule.untilDateMillis) {
+            return null
         }
-
         return nextMillis
     }
 }
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action ?: return
         val reminderId = intent.getLongExtra(AlarmScheduler.EXTRA_REMINDER_ID, -1L)
-        if (reminderId == -1L) return
+        if (reminderId <= 0L) return
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        when (action) {
+        when (intent.action) {
             AlarmScheduler.ACTION_DISMISS -> {
                 AlarmScheduler.cancelWatchPulse(context, reminderId)
                 nm.cancel(reminderId.toInt())
                 FullScreenAlertActivity.stopAlertEffects(context)
                 return
             }
-
             AlarmScheduler.ACTION_SNOOZE -> {
                 AlarmScheduler.cancelWatchPulse(context, reminderId)
                 nm.cancel(reminderId.toInt())
                 FullScreenAlertActivity.stopAlertEffects(context)
-                val snoozeAt = System.currentTimeMillis() + 10 * 60 * 1000L
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         val db = ReminderDatabase.getInstance(context)
                         val reminder = db.reminderDao().getReminderById(reminderId)
                         if (reminder != null && !reminder.isCompleted && !reminder.isDeleted) {
-                            val updated = reminder.copy(triggerTimeMillis = snoozeAt)
+                            val snoozeTime = System.currentTimeMillis() + 10 * 60 * 1000L
+                            val updated = reminder.copy(triggerTimeMillis = snoozeTime)
                             db.reminderDao().updateReminder(updated)
                             AlarmScheduler.scheduleReminder(context, updated)
                         }
@@ -535,12 +501,19 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
                 return
             }
-
             AlarmScheduler.ACTION_WATCH_PULSE -> {
-                val pulseCount = intent.getIntExtra(AlarmScheduler.EXTRA_PULSE_COUNT, 1)
-                val isStillActive = nm.activeNotifications.any { it.id == reminderId.toInt() }
-                if (!isStillActive || AlarmScheduler.isDoNotDisturbActive(context)) {
+                if (AlarmScheduler.isDoNotDisturbActive(context)) {
                     AlarmScheduler.cancelWatchPulse(context, reminderId)
+                    return
+                }
+                val isStillActive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    nm.activeNotifications.any { it.id == reminderId.toInt() }
+                } else {
+                    true
+                }
+                if (!isStillActive) {
+                    AlarmScheduler.cancelWatchPulse(context, reminderId)
+                    FullScreenAlertActivity.stopAlertEffects(context)
                     return
                 }
                 val pendingResult = goAsync()
@@ -549,8 +522,8 @@ class AlarmReceiver : BroadcastReceiver() {
                         val db = ReminderDatabase.getInstance(context)
                         val reminder = db.reminderDao().getReminderById(reminderId)
                         if (reminder != null && !reminder.isCompleted && !reminder.isDeleted) {
-                            postReminderNotification(context, reminder, isWatchPulse = true)
-                            AlarmScheduler.scheduleWatchPulse(context, reminderId, pulseCount + 1)
+                            postReminderNotification(context, reminder, isPulseRealert = true)
+                            AlarmScheduler.scheduleWatchPulse(context, reminderId)
                         } else {
                             AlarmScheduler.cancelWatchPulse(context, reminderId)
                         }
@@ -560,50 +533,50 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
                 return
             }
+        }
 
-            AlarmScheduler.ACTION_TRIGGER -> {
-                val pendingResult = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val db = ReminderDatabase.getInstance(context)
+                val dao = db.reminderDao()
+                val converters = Converters()
+                val reminder = dao.getReminderById(reminderId) ?: return@launch
+                if (reminder.isCompleted || reminder.isDeleted) return@launch
+
+                AlarmScheduler.createNotificationChannels(context)
+                val strength = AlertStrength.fromName(reminder.alertStrength)
+                val dndActive = AlarmScheduler.isDoNotDisturbActive(context)
+                val silentOrVibrate = AlarmScheduler.isRingerSilentOrVibrate(context)
+
+                postReminderNotification(context, reminder, isPulseRealert = false)
+
+                if (strength == AlertStrength.STRONG && !dndActive) {
+                    AlarmScheduler.scheduleWatchPulse(context, reminder.id)
+                    if (!silentOrVibrate) {
+                        FullScreenAlertActivity.startAlertEffects(context.applicationContext, reminder.id)
+                    }
+                    val fullIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
+                    }
                     try {
-                        val db = ReminderDatabase.getInstance(context)
-                        val converters = Converters()
-                        val reminder = db.reminderDao().getReminderById(reminderId) ?: return@launch
-                        if (reminder.isCompleted || reminder.isDeleted) return@launch
-
-                        val dndActive = AlertPreferences.isRingtoneSilent(context) ||
-                                AlarmScheduler.isDoNotDisturbActive(context)
-
-                        postReminderNotification(context, reminder, isWatchPulse = false)
-
-                        val strength = AlertStrength.fromName(reminder.alertStrength)
-                        if (strength == AlertStrength.STRONG && !dndActive) {
-                            FullScreenAlertActivity.startAlertEffects(context.applicationContext, reminder.id)
-                            val fullScreenIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
-                            }
-                            try {
-                                context.startActivity(fullScreenIntent)
-                            } catch (_: Exception) {
-                            }
-
-                            if (AlertPreferences.isWatchContinuousPulseEnabled(context)) {
-                                AlarmScheduler.scheduleWatchPulse(context, reminder.id, 1)
-                            }
-                        }
-
-                        val rule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
-                        val baseTime = reminder.triggerTimeMillis ?: System.currentTimeMillis()
-                        val nextTime = AlarmScheduler.computeNextTriggerMillis(baseTime, rule)
-                        if (nextTime != null) {
-                            val nextReminder = reminder.copy(triggerTimeMillis = nextTime)
-                            db.reminderDao().updateReminder(nextReminder)
-                            AlarmScheduler.scheduleReminder(context, nextReminder)
-                        }
-                    } finally {
-                        pendingResult.finish()
+                        context.startActivity(fullIntent)
+                    } catch (_: Exception) {
                     }
                 }
+
+                val rule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
+                val baseTime = reminder.triggerTimeMillis ?: System.currentTimeMillis()
+                val nextTrigger = AlarmScheduler.computeNextTriggerMillis(baseTime, rule)
+                if (nextTrigger != null) {
+                    val updated = reminder.copy(triggerTimeMillis = nextTrigger)
+                    dao.updateReminder(updated)
+                    AlarmScheduler.scheduleReminder(context, updated)
+                }
+                ReminderWidgetProvider.updateAllWidgets(context)
+            } finally {
+                pendingResult.finish()
             }
         }
     }
@@ -611,21 +584,17 @@ class AlarmReceiver : BroadcastReceiver() {
     private fun postReminderNotification(
         context: Context,
         reminder: ReminderEntity,
-        isWatchPulse: Boolean
+        isPulseRealert: Boolean
     ) {
-        AlarmScheduler.createNotificationChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
         val strength = AlertStrength.fromName(reminder.alertStrength)
+        val dndActive = AlarmScheduler.isDoNotDisturbActive(context)
+
         val channelId = when (strength) {
             AlertStrength.LIGHT -> AlarmScheduler.CHANNEL_LIGHT
             AlertStrength.MEDIUM -> AlarmScheduler.CHANNEL_MEDIUM
             AlertStrength.STRONG -> AlarmScheduler.CHANNEL_STRONG
         }
-
-        val dndActive = AlarmScheduler.isDoNotDisturbActive(context)
-        val soundUri = AlertPreferences.getRingtoneUri(context)
-        val vibOption = AlertPreferences.getVibrationPattern(context)
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -633,7 +602,7 @@ class AlarmReceiver : BroadcastReceiver() {
         }
         val openPending = PendingIntent.getActivity(
             context,
-            reminder.id.toInt() + 20000,
+            reminder.id.toInt() + 1000,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -644,7 +613,7 @@ class AlarmReceiver : BroadcastReceiver() {
         }
         val dismissPending = PendingIntent.getBroadcast(
             context,
-            reminder.id.toInt() + 30000,
+            reminder.id.toInt() + 2000,
             dismissIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -655,61 +624,44 @@ class AlarmReceiver : BroadcastReceiver() {
         }
         val snoozePending = PendingIntent.getBroadcast(
             context,
-            reminder.id.toInt() + 40000,
+            reminder.id.toInt() + 3000,
             snoozeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val contentText = buildString {
-            append(reminder.placeName?.takeIf { it.isNotBlank() } ?: "Reminder alert")
-            if (isWatchPulse) append(" • Tap Dismiss or Snooze")
-        }
-
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle(reminder.title.ifBlank { "MyReminder" })
-            .setContentText(contentText)
+            .setContentTitle(reminder.title.ifBlank { "Reminder" })
+            .setContentText(reminder.placeName ?: "Tap to view reminder")
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(
                 if (strength == AlertStrength.LIGHT) NotificationCompat.PRIORITY_DEFAULT
                 else NotificationCompat.PRIORITY_MAX
             )
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(false)
             .setContentIntent(openPending)
+            .setDeleteIntent(dismissPending)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(false)
+            .setSilent(dndActive)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPending)
             .addAction(android.R.drawable.ic_popup_sync, "Snooze 10m", snoozePending)
 
-        if (dndActive || soundUri == null) {
-            builder.setSilent(true)
-        } else {
-            builder.setSound(soundUri)
-            if (vibOption != VibrationPatternOption.NONE) {
-                builder.setVibrate(vibOption.timings)
-            }
-        }
-
-        if (strength == AlertStrength.STRONG && !dndActive && !isWatchPulse) {
-            val fullScreenIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
+        if (strength == AlertStrength.STRONG && !dndActive && !isPulseRealert) {
+            val fullIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
             }
-            val fullScreenPending = PendingIntent.getActivity(
+            val fullPending = PendingIntent.getActivity(
                 context,
-                reminder.id.toInt() + 50000,
-                fullScreenIntent,
+                reminder.id.toInt() + 4000,
+                fullIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.setFullScreenIntent(fullScreenPending, true)
+            builder.setFullScreenIntent(fullPending, true)
         }
 
-        val notification = builder.build()
-        if (strength == AlertStrength.STRONG && !dndActive) {
-            notification.flags = notification.flags or NotificationCompat.FLAG_INSISTENT
-        }
-
-        nm.notify(reminder.id.toInt(), notification)
+        nm.notify(reminder.id.toInt(), builder.build())
     }
 }
 
@@ -720,13 +672,11 @@ class BootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val db = ReminderDatabase.getInstance(context)
-                    val upcoming = db.reminderDao().getScheduledRemindersSync()
+                    val list = db.reminderDao().getAllScheduledRemindersSync()
                     val now = System.currentTimeMillis()
-                    upcoming.forEach { reminder ->
-                        if (reminder.triggerTimeMillis != null && reminder.triggerTimeMillis > now) {
-                            AlarmScheduler.scheduleReminder(context, reminder)
-                        }
-                    }
+                    list.filter { !it.isCompleted && !it.isDeleted && (it.triggerTimeMillis ?: 0L) > now }
+                        .forEach { AlarmScheduler.scheduleReminder(context, it) }
+                    ReminderWidgetProvider.updateAllWidgets(context)
                 } finally {
                     pendingResult.finish()
                 }
@@ -738,102 +688,99 @@ class BootReceiver : BroadcastReceiver() {
 class FullScreenAlertActivity : ComponentActivity() {
 
     companion object {
-        private var mediaPlayer: MediaPlayer? = null
+        private var activePlayer: MediaPlayer? = null
         private var activeVibrator: Vibrator? = null
         private var activeReminderId: Long = -1L
         private val watchdogHandler = Handler(Looper.getMainLooper())
         private var watchdogRunnable: Runnable? = null
 
         fun startAlertEffects(context: Context, reminderId: Long) {
-            val appCtx = context.applicationContext
-            stopAlertEffects(appCtx)
-
-            if (AlarmScheduler.isDoNotDisturbActive(appCtx)) return
+            stopAlertEffects(context)
+            if (AlarmScheduler.isDoNotDisturbActive(context)) return
+            if (AlarmScheduler.isRingerSilentOrVibrate(context)) return
 
             activeReminderId = reminderId
-            val mutedOrVibrateOnly = AlarmScheduler.isPhoneMutedOrVibrateOnly(appCtx)
-            val soundUri = AlertPreferences.getRingtoneUri(appCtx)
-            val vibOption = AlertPreferences.getVibrationPattern(appCtx)
 
-            if (!mutedOrVibrateOnly && soundUri != null) {
+            val soundUri = AlertPreferences.getRingtoneUri(context)
+            if (soundUri != null) {
                 try {
                     val player = MediaPlayer().apply {
+                        setDataSource(context, soundUri)
                         setAudioAttributes(
                             AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_ALARM)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                                 .build()
                         )
-                        setDataSource(appCtx, soundUri)
                         isLooping = true
                         prepare()
                         start()
                     }
-                    mediaPlayer = player
+                    activePlayer = player
                 } catch (_: Exception) {
                     try {
                         val fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                         if (fallbackUri != null) {
                             val fallbackPlayer = MediaPlayer().apply {
+                                setDataSource(context, fallbackUri)
                                 setAudioAttributes(
                                     AudioAttributes.Builder()
                                         .setUsage(AudioAttributes.USAGE_ALARM)
                                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                                         .build()
                                 )
-                                setDataSource(appCtx, fallbackUri)
                                 isLooping = true
                                 prepare()
                                 start()
                             }
-                            mediaPlayer = fallbackPlayer
+                            activePlayer = fallbackPlayer
                         }
                     } catch (_: Exception) {
                     }
                 }
             }
 
+            val vibOption = AlertPreferences.getVibrationPattern(context)
             if (vibOption != VibrationPatternOption.NONE) {
                 try {
-                    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val vm = appCtx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                    val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
                         vm.defaultVibrator
                     } else {
                         @Suppress("DEPRECATION")
-                        appCtx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                        context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
                     }
-                    activeVibrator = vibrator
+                    activeVibrator = vib
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        vibrator.vibrate(VibrationEffect.createWaveform(vibOption.timings, 0))
+                        vib.vibrate(VibrationEffect.createWaveform(vibOption.timings, 0))
                     } else {
                         @Suppress("DEPRECATION")
-                        vibrator.vibrate(vibOption.timings, 0)
+                        vib.vibrate(vibOption.timings, 0)
                     }
                 } catch (_: Exception) {
                 }
             }
 
-            val startTime = System.currentTimeMillis()
-            val checkRunnable = object : Runnable {
+            val startedAt = System.currentTimeMillis()
+            val runnable = object : Runnable {
                 override fun run() {
-                    val elapsed = System.currentTimeMillis() - startTime
-                    if (elapsed >= 60_000L) {
-                        stopAlertEffects(appCtx)
+                    if (System.currentTimeMillis() - startedAt > 60_000L) {
+                        stopAlertEffects(context)
                         return
                     }
-                    if (activeReminderId > 0L) {
-                        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        val stillShowing = nm.activeNotifications.any { it.id == activeReminderId.toInt() }
-                        if (!stillShowing) {
-                            stopAlertEffects(appCtx)
+                    if (reminderId > 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        val exists = nm.activeNotifications.any { it.id == reminderId.toInt() }
+                        if (!exists) {
+                            stopAlertEffects(context)
                             return
                         }
                     }
                     watchdogHandler.postDelayed(this, 2_000L)
                 }
             }
-            watchdogRunnable = checkRunnable
-            watchdogHandler.postDelayed(checkRunnable, 2_500L)
+            watchdogRunnable = runnable
+            watchdogHandler.postDelayed(runnable, 2_500L)
         }
 
         fun stopAlertEffects(context: Context? = null) {
@@ -842,13 +789,13 @@ class FullScreenAlertActivity : ComponentActivity() {
             activeReminderId = -1L
 
             try {
-                mediaPlayer?.let {
+                activePlayer?.let {
                     if (it.isPlaying) it.stop()
                     it.release()
                 }
             } catch (_: Exception) {
             }
-            mediaPlayer = null
+            activePlayer = null
 
             try {
                 activeVibrator?.cancel()
@@ -858,14 +805,14 @@ class FullScreenAlertActivity : ComponentActivity() {
 
             if (context != null) {
                 try {
-                    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
                         vm.defaultVibrator
                     } else {
                         @Suppress("DEPRECATION")
                         context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
                     }
-                    vibrator.cancel()
+                    vib.cancel()
                 } catch (_: Exception) {
                 }
             }
@@ -874,107 +821,105 @@ class FullScreenAlertActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-        }
-
         val reminderId = intent.getLongExtra(AlarmScheduler.EXTRA_REMINDER_ID, -1L)
 
-        CoroutineScope(Dispatchers.Main).launch {
-            val reminder = if (reminderId != -1L) {
-                ReminderDatabase.getInstance(this@FullScreenAlertActivity).reminderDao().getReminderById(reminderId)
-            } else null
+        setContent {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color(0xFF121212)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Spacer(modifier = Modifier.height(24.dp))
 
-            val title = reminder?.title?.ifBlank { "Reminder" } ?: "Reminder"
-            val timeStr = reminder?.triggerTimeMillis?.let {
-                SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault()).format(Date(it))
-            } ?: "Now"
-
-            setContent {
-                MaterialTheme {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFF101828))
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(20.dp)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(88.dp)
+                                .background(Color(0xFF2962FF), CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.NotificationsActive,
                                 contentDescription = null,
-                                tint = Color(0xFF4F8BFF),
-                                modifier = Modifier.size(64.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(44.dp)
                             )
-                            Text(
-                                text = "REMINDER ALERT",
-                                color = Color(0xFF98A2B3),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.5.sp
-                            )
-                            Text(
-                                text = title,
-                                color = Color.White,
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = timeStr,
-                                color = Color(0xFFD0D5DD),
-                                fontSize = 16.sp
-                            )
-                            Spacer(modifier = Modifier.height(24.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        stopAlertEffects(this@FullScreenAlertActivity)
-                                        val snoozeIntent = Intent(this@FullScreenAlertActivity, AlarmReceiver::class.java).apply {
-                                            action = AlarmScheduler.ACTION_SNOOZE
-                                            putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminderId)
-                                        }
-                                        sendBroadcast(snoozeIntent)
-                                        finish()
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(54.dp),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                                ) {
-                                    Text("Snooze 10m", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        Spacer(modifier = Modifier.height(24.dp))
+
+                        Text(
+                            text = "Reminder",
+                            color = Color.White,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+                        Text(
+                            text = timeStr,
+                            color = Color(0xFFB0BEC5),
+                            fontSize = 18.sp
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val snoozeIntent = Intent(this@FullScreenAlertActivity, AlarmReceiver::class.java).apply {
+                                    action = AlarmScheduler.ACTION_SNOOZE
+                                    putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminderId)
                                 }
-                                Button(
-                                    onClick = {
-                                        stopAlertEffects(this@FullScreenAlertActivity)
-                                        val dismissIntent = Intent(this@FullScreenAlertActivity, AlarmReceiver::class.java).apply {
-                                            action = AlarmScheduler.ACTION_DISMISS
-                                            putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminderId)
-                                        }
-                                        sendBroadcast(dismissIntent)
-                                        finish()
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(54.dp),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2962FF))
-                                ) {
-                                    Text("Dismiss", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                sendBroadcast(snoozeIntent)
+                                stopAlertEffects(this@FullScreenAlertActivity)
+                                finish()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(56.dp),
+                            shape = RoundedCornerShape(28.dp)
+                        ) {
+                            Text("Snooze 10m", color = Color.White, fontSize = 16.sp)
+                        }
+
+                        Button(
+                            onClick = {
+                                val dismissIntent = Intent(this@FullScreenAlertActivity, AlarmReceiver::class.java).apply {
+                                    action = AlarmScheduler.ACTION_DISMISS
+                                    putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminderId)
                                 }
-                            }
+                                sendBroadcast(dismissIntent)
+                                stopAlertEffects(this@FullScreenAlertActivity)
+                                finish()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(56.dp),
+                            shape = RoundedCornerShape(28.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2962FF))
+                        ) {
+                            Text("Dismiss", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        stopAlertEffects(this)
+        super.onDestroy()
     }
 }
