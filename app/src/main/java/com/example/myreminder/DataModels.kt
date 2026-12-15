@@ -6,10 +6,10 @@ import androidx.room.TypeConverter
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
-enum class AlertStrength(val label: String) {
-    LIGHT("Light (Notification + short sound)"),
-    MEDIUM("Medium (Full-screen + short sound)"),
-    STRONG("Strong (Full-screen + long alarm)");
+enum class AlertStrength(val label: String, val description: String) {
+    LIGHT("Light", "Notification + short sound"),
+    MEDIUM("Medium", "Full-screen + short sound"),
+    STRONG("Strong", "Full-screen + long alarm");
 
     companion object {
         fun fromName(name: String?): AlertStrength {
