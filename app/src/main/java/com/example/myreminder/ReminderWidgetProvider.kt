@@ -22,7 +22,7 @@ class ReminderWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         for (appWidgetId in appWidgetIds) {
-            updateSingleWidget(context, appWidgetManager, appWidgetId)
+            updateAppWidget(context, appWidgetManager, appWidgetId)
         }
         super.onUpdate(context, appWidgetManager, appWidgetIds)
     }
@@ -31,70 +31,64 @@ class ReminderWidgetProvider : AppWidgetProvider() {
         const val EXTRA_OPEN_QUICK_ADD = "extra_open_quick_add"
 
         fun updateAllWidgets(context: Context) {
-            val appWidgetManager = AppWidgetManager.getInstance(context)
+            val manager = AppWidgetManager.getInstance(context)
             val componentName = ComponentName(context, ReminderWidgetProvider::class.java)
-            val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
-            if (appWidgetIds.isNotEmpty()) {
-                @Suppress("DEPRECATION")
-                appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_list_view)
-                for (id in appWidgetIds) {
-                    updateSingleWidget(context, appWidgetManager, id)
+            val ids = manager.getAppWidgetIds(componentName)
+            if (ids.isNotEmpty()) {
+                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
+                for (id in ids) {
+                    updateAppWidget(context, manager, id)
                 }
             }
         }
 
-        private fun updateSingleWidget(
+        private fun updateAppWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int
         ) {
             val views = RemoteViews(context.packageName, R.layout.widget_reminder)
 
-            // Header title opens the main app
+            val serviceIntent = Intent(context, ReminderWidgetService::class.java).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+            }
+            views.setRemoteAdapter(R.id.widget_list_view, serviceIntent)
+            views.setEmptyView(R.id.widget_list_view, R.id.widget_empty_text)
+
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            val openAppPending = PendingIntent.getActivity(
+            val openAppPendingIntent = PendingIntent.getActivity(
                 context,
                 1001,
                 openAppIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(R.id.widget_header_title, openAppPending)
+            views.setOnClickPendingIntent(R.id.widget_title, openAppPendingIntent)
 
-            // "+ Quick Add" button opens app with focus directly in the Quick Add bar
             val quickAddIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_OPEN_QUICK_ADD, true)
             }
-            val quickAddPending = PendingIntent.getActivity(
+            val quickAddPendingIntent = PendingIntent.getActivity(
                 context,
                 1002,
                 quickAddIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(R.id.widget_quick_add_btn, quickAddPending)
+            views.setOnClickPendingIntent(R.id.widget_quick_add_btn, quickAddPendingIntent)
 
-            // Connect scrollable ListView to ReminderWidgetService
-            val serviceIntent = Intent(context, ReminderWidgetService::class.java).apply {
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
-            }
-            @Suppress("DEPRECATION")
-            views.setRemoteAdapter(R.id.widget_list_view, serviceIntent)
-            views.setEmptyView(R.id.widget_list_view, R.id.widget_empty_view)
-
-            // Item click template opens the tapped reminder's Detail screen
-            val itemClickIntent = Intent(context, MainActivity::class.java).apply {
+            val itemClickTemplate = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            val itemClickPending = PendingIntent.getActivity(
+            val itemClickPendingIntent = PendingIntent.getActivity(
                 context,
                 1003,
-                itemClickIntent,
+                itemClickTemplate,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
             )
-            views.setPendingIntentTemplate(R.id.widget_list_view, itemClickPending)
+            views.setPendingIntentTemplate(R.id.widget_list_view, itemClickPendingIntent)
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
@@ -122,14 +116,13 @@ private class ReminderRemoteViewsFactory(
     }
 
     private fun loadData() {
-        reminders = try {
-            runBlocking {
-                ReminderDatabase.getInstance(context)
-                    .reminderDao()
-                    .getScheduledRemindersSync()
+        reminders = runBlocking {
+            try {
+                val dao = ReminderDatabase.getInstance(context).reminderDao()
+                dao.getActiveRemindersSync()
+            } catch (_: Exception) {
+                emptyList()
             }
-        } catch (_: Exception) {
-            emptyList()
         }
     }
 
@@ -141,24 +134,20 @@ private class ReminderRemoteViewsFactory(
 
     override fun getViewAt(position: Int): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_reminder_item)
-        if (position < 0 || position >= reminders.size) return views
+        if (position !in reminders.indices) return views
 
         val item = reminders[position]
-        views.setTextViewText(
-            R.id.widget_item_title,
-            item.title.ifBlank { "Untitled reminder" }
-        )
+        views.setTextViewText(R.id.widget_item_title, item.title.ifBlank { "Untitled reminder" })
 
-        val timeStr = item.triggerTimeMillis?.let { millis ->
+        val timeText = item.triggerTimeMillis?.let { millis ->
             val fmt = if (item.isAllDay) {
                 SimpleDateFormat("EEE, MMM d", Locale.getDefault())
             } else {
-                SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault())
+                SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
             }
             fmt.format(Date(millis))
-        } ?: "No due time"
-
-        views.setTextViewText(R.id.widget_item_time, timeStr)
+        } ?: "No due date"
+        views.setTextViewText(R.id.widget_item_time, timeText)
 
         val fillInIntent = Intent().apply {
             putExtra(AlarmScheduler.EXTRA_REMINDER_ID, item.id)
@@ -169,7 +158,11 @@ private class ReminderRemoteViewsFactory(
     }
 
     override fun getLoadingView(): RemoteViews? = null
+
     override fun getViewTypeCount(): Int = 1
-    override fun getItemId(position: Int): Long = reminders.getOrNull(position)?.id ?: position.toLong()
+
+    override fun getItemId(position: Int): Long =
+        reminders.getOrNull(position)?.id ?: position.toLong()
+
     override fun hasStableIds(): Boolean = true
 }
