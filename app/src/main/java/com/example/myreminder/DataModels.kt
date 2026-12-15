@@ -5,53 +5,15 @@ import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
-import java.util.UUID
 
-@Entity(tableName = "categories")
-data class CategoryEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val name: String,
-    val colorHex: Long,
-    val iconType: String = "BELL",
-    val isShared: Boolean = false
-)
-
-@Entity(tableName = "reminders")
-data class ReminderEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val title: String,
-    val checklistJson: String = "[]",
-    val imageUri: String? = null,
-    val triggerTimeMillis: Long? = null,
-    val isAllDay: Boolean = false,
-    val repeatRuleJson: String = "{}",
-    val placeName: String? = null,
-    val alertStrength: String = AlertStrength.MEDIUM.name,
-    val categoryId: Long = 1L,
-    val isStarred: Boolean = false,
-    val isCompleted: Boolean = false,
-    val createdAtMillis: Long = System.currentTimeMillis(),
-    val lastModifiedMillis: Long = System.currentTimeMillis()
-)
-
-data class ChecklistItem(
-    val id: String = UUID.randomUUID().toString(),
-    val text: String,
-    val isChecked: Boolean = false
-)
-
-enum class AlertStrength(val label: String, val description: String) {
-    LIGHT("Light", "Notification and short sound"),
-    MEDIUM("Medium", "Full-screen alert and short sound"),
-    STRONG("Strong", "Full-screen alert and long sound");
+enum class AlertStrength(val label: String) {
+    LIGHT("Light (Notification + short sound)"),
+    MEDIUM("Medium (Full-screen + short sound)"),
+    STRONG("Strong (Full-screen + long alarm)");
 
     companion object {
         fun fromName(name: String?): AlertStrength {
-            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: MEDIUM
+            return entries.firstOrNull { it.name == name } ?: MEDIUM
         }
     }
 }
@@ -88,39 +50,26 @@ data class RepeatRule(
     val repeatUntilMillis: Long? = null,
     val completedOccurrences: Int = 0
 ) {
-    fun getSummaryText(baseTimeMillis: Long?): String {
+    fun getSummaryText(baseMillis: Long?): String {
         if (unit == RepeatUnit.NONE) return "Don't repeat"
-        val unitText = if (interval == 1) unit.label else "$interval ${unit.plural}"
+        val unitText = if (interval > 1) "$interval ${unit.plural}" else unit.label
         val base = "Every $unitText"
-        val cal = Calendar.getInstance().apply {
-            timeInMillis = baseTimeMillis ?: System.currentTimeMillis()
-        }
-        val detail = when (unit) {
+        val extra = when (unit) {
             RepeatUnit.MONTH -> when (monthlyMode) {
-                MonthlyMode.ON_DAY_OF_MONTH -> " (on the ${ordinal(cal.get(Calendar.DAY_OF_MONTH))})"
-                MonthlyMode.ON_NTH_WEEKDAY -> {
-                    val nth = ordinal(cal.get(Calendar.DAY_OF_WEEK_IN_MONTH))
-                    val dayName = SimpleDateFormat("EEEE", Locale.getDefault()).format(cal.time)
-                    " (on the $nth $dayName)"
-                }
-                MonthlyMode.SPECIFIC_DATES -> {
-                    if (selectedMonthDays.isEmpty()) ""
-                    else " (${selectedMonthDays.sorted().joinToString(", ") { ordinal(it) }})"
-                }
+                MonthlyMode.ON_DAY_OF_MONTH -> ""
+                MonthlyMode.ON_NTH_WEEKDAY -> " (nth weekday)"
+                MonthlyMode.SPECIFIC_DATES -> if (selectedMonthDays.isNotEmpty()) {
+                    " on ${selectedMonthDays.sorted().joinToString(", ") { ordinal(it) }}"
+                } else ""
             }
             else -> ""
         }
-        val durationSuffix = when (durationType) {
+        val duration = when (durationType) {
             RepeatDurationType.FOREVER -> ""
-            RepeatDurationType.COUNT -> ", $repeatCount times"
-            RepeatDurationType.UNTIL_DATE -> {
-                repeatUntilMillis?.let {
-                    val fmt = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-                    ", until ${fmt.format(Date(it))}"
-                } ?: ""
-            }
+            RepeatDurationType.COUNT -> " • $repeatCount times"
+            RepeatDurationType.UNTIL_DATE -> " • until end date"
         }
-        return "$base$detail$durationSuffix"
+        return "$base$extra$duration"
     }
 
     companion object {
@@ -136,6 +85,42 @@ data class RepeatRule(
     }
 }
 
+data class ChecklistItem(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val text: String,
+    val isChecked: Boolean = false
+)
+
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val colorHex: Long = 0xFFFF9800,
+    val iconType: String = "BELL",
+    val isShared: Boolean = false
+)
+
+@Entity(tableName = "reminders")
+data class ReminderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val checklistJson: String = "[]",
+    val imageUri: String? = null,
+    val triggerTimeMillis: Long? = null,
+    val isAllDay: Boolean = false,
+    val placeName: String? = null,
+    val categoryId: Long = 1L,
+    val alertStrength: String = AlertStrength.STRONG.name,
+    val repeatRuleJson: String = "{}",
+    val isStarred: Boolean = false,
+    val isCompleted: Boolean = false,
+    val completedAtMillis: Long? = null,
+    val isDeleted: Boolean = false,
+    val deletedAtMillis: Long? = null,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val lastModifiedMillis: Long = System.currentTimeMillis()
+)
+
 class Converters {
     private val gson = Gson()
 
@@ -143,12 +128,12 @@ class Converters {
     fun checklistToJson(list: List<ChecklistItem>): String = gson.toJson(list)
 
     @TypeConverter
-    fun jsonToChecklist(json: String): List<ChecklistItem> {
-        if (json.isBlank()) return emptyList()
+    fun jsonToChecklist(json: String?): List<ChecklistItem> {
+        if (json.isNullOrBlank()) return emptyList()
         return try {
             val type = object : TypeToken<List<ChecklistItem>>() {}.type
             gson.fromJson(json, type) ?: emptyList()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         }
     }
@@ -157,11 +142,11 @@ class Converters {
     fun repeatRuleToJson(rule: RepeatRule): String = gson.toJson(rule)
 
     @TypeConverter
-    fun jsonToRepeatRule(json: String): RepeatRule {
-        if (json.isBlank() || json == "{}") return RepeatRule()
+    fun jsonToRepeatRule(json: String?): RepeatRule {
+        if (json.isNullOrBlank() || json == "{}") return RepeatRule()
         return try {
             gson.fromJson(json, RepeatRule::class.java) ?: RepeatRule()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             RepeatRule()
         }
     }

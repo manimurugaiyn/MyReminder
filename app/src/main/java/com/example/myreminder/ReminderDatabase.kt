@@ -19,16 +19,19 @@ import kotlinx.coroutines.launch
 
 @Dao
 interface ReminderDao {
-    @Query("SELECT * FROM reminders WHERE isCompleted = 0 ORDER BY CASE WHEN triggerTimeMillis IS NULL THEN 1 ELSE 0 END, triggerTimeMillis ASC, lastModifiedMillis DESC")
+    @Query("SELECT * FROM reminders WHERE isCompleted = 0 AND isDeleted = 0 ORDER BY CASE WHEN triggerTimeMillis IS NULL THEN 1 ELSE 0 END, triggerTimeMillis ASC, lastModifiedMillis DESC")
     fun getActiveReminders(): Flow<List<ReminderEntity>>
 
-    @Query("SELECT * FROM reminders WHERE isCompleted = 1 ORDER BY lastModifiedMillis DESC")
+    @Query("SELECT * FROM reminders WHERE isCompleted = 1 AND isDeleted = 0 ORDER BY lastModifiedMillis DESC")
     fun getCompletedReminders(): Flow<List<ReminderEntity>>
 
-    @Query("SELECT * FROM reminders WHERE isCompleted = 0 AND triggerTimeMillis IS NOT NULL")
+    @Query("SELECT * FROM reminders WHERE isDeleted = 1 ORDER BY deletedAtMillis DESC, lastModifiedMillis DESC")
+    fun getDeletedReminders(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders WHERE isCompleted = 0 AND isDeleted = 0 AND triggerTimeMillis IS NOT NULL")
     suspend fun getScheduledRemindersSync(): List<ReminderEntity>
 
-    @Query("SELECT * FROM reminders WHERE id = :id LIMIT 1")
+    @Query("SELECT * FROM reminders WHERE id = :id")
     suspend fun getReminderById(id: Long): ReminderEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -39,6 +42,15 @@ interface ReminderDao {
 
     @Delete
     suspend fun deleteReminder(reminder: ReminderEntity)
+
+    @Query("DELETE FROM reminders WHERE isCompleted = 1 AND isDeleted = 0 AND COALESCE(completedAtMillis, lastModifiedMillis) < :cutoffMillis")
+    suspend fun purgeOldCompletedReminders(cutoffMillis: Long)
+
+    @Query("DELETE FROM reminders WHERE isDeleted = 1 AND COALESCE(deletedAtMillis, lastModifiedMillis) < :cutoffMillis")
+    suspend fun purgeOldDeletedReminders(cutoffMillis: Long)
+
+    @Query("DELETE FROM reminders WHERE isDeleted = 1")
+    suspend fun emptyRecycleBin()
 
     @Query("SELECT * FROM categories ORDER BY id ASC")
     fun getAllCategories(): Flow<List<CategoryEntity>>
@@ -52,7 +64,7 @@ interface ReminderDao {
 
 @Database(
     entities = [ReminderEntity::class, CategoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -70,66 +82,25 @@ abstract class ReminderDatabase : RoomDatabase() {
                     ReminderDatabase::class.java,
                     "my_reminder_db"
                 )
+                    .fallbackToDestructiveMigration()
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)
-                            INSTANCE?.let { database ->
-                                CoroutineScope(Dispatchers.IO).launch {
-                                    seedInitialCategories(database.reminderDao())
+                            CoroutineScope(Dispatchers.IO).launch {
+                                INSTANCE?.reminderDao()?.let { dao ->
+                                    if (dao.getCategoryCount() == 0) {
+                                        dao.insertCategory(CategoryEntity(id = 1, name = "My reminders", colorHex = 0xFFFF9800, iconType = "BELL"))
+                                        dao.insertCategory(CategoryEntity(id = 2, name = "Family", colorHex = 0xFF00ACC1, iconType = "BELL", isShared = true))
+                                        dao.insertCategory(CategoryEntity(id = 3, name = "Tasks", colorHex = 0xFF9C27B0, iconType = "CHECK"))
+                                        dao.insertCategory(CategoryEntity(id = 4, name = "Doctors appointment", colorHex = 0xFFFF9800, iconType = "BELL"))
+                                    }
                                 }
                             }
                         }
                     })
                     .build()
                 INSTANCE = instance
-                // Ensure categories exist if DB was created before callback ran
-                CoroutineScope(Dispatchers.IO).launch {
-                    if (instance.reminderDao().getCategoryCount() == 0) {
-                        seedInitialCategories(instance.reminderDao())
-                    }
-                }
                 instance
-            }
-        }
-
-        private suspend fun seedInitialCategories(dao: ReminderDao) {
-            if (dao.getCategoryCount() == 0) {
-                dao.insertCategory(
-                    CategoryEntity(
-                        id = 1L,
-                        name = "My reminders",
-                        colorHex = 0xFFFF9800,
-                        iconType = "BELL",
-                        isShared = false
-                    )
-                )
-                dao.insertCategory(
-                    CategoryEntity(
-                        id = 2L,
-                        name = "Family",
-                        colorHex = 0xFF7E57C2,
-                        iconType = "BELL",
-                        isShared = true
-                    )
-                )
-                dao.insertCategory(
-                    CategoryEntity(
-                        id = 3L,
-                        name = "Tasks",
-                        colorHex = 0xFF7E57C2,
-                        iconType = "CHECK",
-                        isShared = false
-                    )
-                )
-                dao.insertCategory(
-                    CategoryEntity(
-                        id = 4L,
-                        name = "Doctors appointment",
-                        colorHex = 0xFF7E57C2,
-                        iconType = "BELL",
-                        isShared = true
-                    )
-                )
             }
         }
     }

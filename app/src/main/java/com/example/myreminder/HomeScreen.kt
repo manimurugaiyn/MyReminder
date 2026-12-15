@@ -37,15 +37,20 @@ import java.util.*
 fun HomeScreen(
     activeReminders: List<ReminderEntity>,
     completedReminders: List<ReminderEntity>,
+    deletedReminders: List<ReminderEntity>,
     categories: List<CategoryEntity>,
     selectedCategoryId: Long?,
     showCompleted: Boolean,
+    showRecycle: Boolean,
     converters: Converters,
     isImporting: Boolean = false,
-    onSelectCategory: (Long?, Boolean) -> Unit,
+    onSelectCategory: (Long?, Boolean, Boolean) -> Unit,
     onAddCategory: (String) -> Unit,
     onToggleComplete: (ReminderEntity) -> Unit,
     onOpenDetail: (ReminderEntity) -> Unit,
+    onRestoreDeleted: (ReminderEntity) -> Unit,
+    onDeleteForever: (ReminderEntity) -> Unit,
+    onEmptyRecycleBinClick: () -> Unit,
     onQuickSave: (String, Long) -> Unit,
     onExpandToFullEditor: (String, Boolean, Boolean, Boolean, String?, Long) -> Unit,
     onVoiceInputClick: () -> Unit = {},
@@ -80,30 +85,30 @@ fun HomeScreen(
     }
 
     val currentCategoryName = when {
+        showRecycle -> "Recycle"
         showCompleted -> "Completed"
         selectedCategoryId == null -> "All reminders"
         else -> categories.firstOrNull { it.id == selectedCategoryId }?.name ?: "My reminders"
     }
 
-    val displayedReminders = remember(activeReminders, completedReminders, selectedCategoryId, showCompleted, searchQuery) {
-        val base = if (showCompleted) {
-            completedReminders
-        } else if (selectedCategoryId == null) {
-            activeReminders
-        } else {
-            activeReminders.filter { it.categoryId == selectedCategoryId }
+    val displayedReminders = remember(activeReminders, completedReminders, deletedReminders, selectedCategoryId, showCompleted, showRecycle, searchQuery) {
+        val base = when {
+            showRecycle -> deletedReminders
+            showCompleted -> completedReminders
+            selectedCategoryId == null -> activeReminders
+            else -> activeReminders.filter { it.categoryId == selectedCategoryId }
         }
         if (searchQuery.isBlank()) base
         else base.filter { it.title.contains(searchQuery, ignoreCase = true) }
     }
 
     val now = System.currentTimeMillis()
-    val pastReminders = remember(displayedReminders, showCompleted, now) {
-        if (showCompleted) emptyList()
+    val pastReminders = remember(displayedReminders, showCompleted, showRecycle, now) {
+        if (showCompleted || showRecycle) emptyList()
         else displayedReminders.filter { !it.isCompleted && it.triggerTimeMillis != null && it.triggerTimeMillis < now }
     }
-    val upcomingOrNoTime = remember(displayedReminders, showCompleted, now) {
-        if (showCompleted) displayedReminders
+    val upcomingOrNoTime = remember(displayedReminders, showCompleted, showRecycle, now) {
+        if (showCompleted || showRecycle) displayedReminders
         else displayedReminders.filter { it.isCompleted || it.triggerTimeMillis == null || it.triggerTimeMillis >= now }
     }
 
@@ -172,9 +177,9 @@ fun HomeScreen(
                                 containerColor = CardWhite
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Ringtone & vibration") },
+                                    text = { Text("Settings & sound") },
                                     leadingIcon = {
-                                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = AccentBlue)
+                                        Icon(Icons.Outlined.Settings, contentDescription = null, tint = AccentBlue)
                                     },
                                     onClick = {
                                         showOptionsMenu = false
@@ -215,7 +220,19 @@ fun HomeScreen(
                                         onRestoreBackupClick()
                                     }
                                 )
-                                if (activeReminders.isNotEmpty()) {
+                                if (showRecycle && deletedReminders.isNotEmpty()) {
+                                    HorizontalDivider(color = DividerGray)
+                                    DropdownMenuItem(
+                                        text = { Text("Empty recycle", color = PastTimeOrange) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = PastTimeOrange)
+                                        },
+                                        onClick = {
+                                            showOptionsMenu = false
+                                            onEmptyRecycleBinClick()
+                                        }
+                                    )
+                                } else if (!showRecycle && activeReminders.isNotEmpty()) {
                                     HorizontalDivider(color = DividerGray)
                                     DropdownMenuItem(
                                         text = { Text("Delete all active", color = PastTimeOrange) },
@@ -251,97 +268,99 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            Surface(
-                color = CardWhite,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                shadowElevation = 10.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-            ) {
-                Column(
+            if (!showRecycle) {
+                Surface(
+                    color = CardWhite,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    shadowElevation = 10.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .navigationBarsPadding()
+                        .imePadding()
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
                     ) {
-                        BasicTextField(
-                            value = quickText,
-                            onValueChange = { quickText = it },
-                            textStyle = TextStyle(fontSize = 17.sp, color = TextPrimary),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 8.dp),
-                            decorationBox = { innerTextField ->
-                                if (quickText.isEmpty()) {
-                                    Text(
-                                        text = "Add reminder",
-                                        fontSize = 17.sp,
-                                        color = Color(0xFF9E9E9E)
-                                    )
-                                }
-                                innerTextField()
-                            }
-                        )
-
-                        IconButton(
-                            onClick = {
-                                if (quickText.isNotBlank()) {
-                                    onQuickSave(quickText, quickCategoryId)
-                                    quickText = ""
-                                } else {
-                                    onExpandToFullEditor("", false, false, false, null, quickCategoryId)
-                                }
-                            }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = "Save reminder",
-                                tint = if (quickText.isNotBlank()) AccentBlue else Color(0xFFBDBDBD),
-                                modifier = Modifier.size(28.dp)
+                            BasicTextField(
+                                value = quickText,
+                                onValueChange = { quickText = it },
+                                textStyle = TextStyle(fontSize = 17.sp, color = TextPrimary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 8.dp),
+                                decorationBox = { innerTextField ->
+                                    if (quickText.isEmpty()) {
+                                        Text(
+                                            text = "Add reminder",
+                                            fontSize = 17.sp,
+                                            color = Color(0xFF9E9E9E)
+                                        )
+                                    }
+                                    innerTextField()
+                                }
                             )
-                        }
-                    }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                            IconButton(
+                                onClick = {
+                                    if (quickText.isNotBlank()) {
+                                        onQuickSave(quickText, quickCategoryId)
+                                        quickText = ""
+                                    } else {
+                                        onExpandToFullEditor("", false, false, false, null, quickCategoryId)
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = "Save reminder",
+                                    tint = if (quickText.isNotBlank()) AccentBlue else Color(0xFFBDBDBD),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = {
-                            onExpandToFullEditor(quickText, true, false, false, null, quickCategoryId)
-                            quickText = ""
-                        }) {
-                            Icon(Icons.Outlined.CheckCircle, contentDescription = "Checklist", tint = TextSecondary)
-                        }
-                        IconButton(onClick = {
-                            onExpandToFullEditor(quickText, false, true, false, null, quickCategoryId)
-                            quickText = ""
-                        }) {
-                            Icon(Icons.Outlined.CalendarToday, contentDescription = "Time", tint = TextSecondary)
-                        }
-                        IconButton(onClick = {
-                            onExpandToFullEditor(quickText, false, false, true, null, quickCategoryId)
-                            quickText = ""
-                        }) {
-                            Icon(Icons.Outlined.LocationOn, contentDescription = "Place", tint = TextSecondary)
-                        }
-                        IconButton(onClick = {
-                            imagePicker.launch("image/*")
-                        }) {
-                            Icon(Icons.Outlined.PhotoCamera, contentDescription = "Image", tint = TextSecondary)
-                        }
-                        IconButton(onClick = { showCategorySheet = true }) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Category", tint = TextSecondary)
-                        }
-                        IconButton(onClick = onVoiceInputClick) {
-                            Icon(Icons.Outlined.Mic, contentDescription = "Voice reminder", tint = AccentBlue)
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = {
+                                onExpandToFullEditor(quickText, true, false, false, null, quickCategoryId)
+                                quickText = ""
+                            }) {
+                                Icon(Icons.Outlined.CheckCircle, contentDescription = "Checklist", tint = TextSecondary)
+                            }
+                            IconButton(onClick = {
+                                onExpandToFullEditor(quickText, false, true, false, null, quickCategoryId)
+                                quickText = ""
+                            }) {
+                                Icon(Icons.Outlined.CalendarToday, contentDescription = "Time", tint = TextSecondary)
+                            }
+                            IconButton(onClick = {
+                                onExpandToFullEditor(quickText, false, false, true, null, quickCategoryId)
+                                quickText = ""
+                            }) {
+                                Icon(Icons.Outlined.LocationOn, contentDescription = "Place", tint = TextSecondary)
+                            }
+                            IconButton(onClick = {
+                                imagePicker.launch("image/*")
+                            }) {
+                                Icon(Icons.Outlined.PhotoCamera, contentDescription = "Image", tint = TextSecondary)
+                            }
+                            IconButton(onClick = { showCategorySheet = true }) {
+                                Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Category", tint = TextSecondary)
+                            }
+                            IconButton(onClick = onVoiceInputClick) {
+                                Icon(Icons.Outlined.Mic, contentDescription = "Voice reminder", tint = AccentBlue)
+                            }
                         }
                     }
                 }
@@ -356,64 +375,91 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
-            if (pastReminders.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Past",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextSecondary,
-                        modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp)
-                    )
-                }
-                items(pastReminders, key = { it.id }) { reminder ->
-                    ReminderCard(
+            if (showRecycle) {
+                items(displayedReminders, key = { it.id }) { reminder ->
+                    RecycledReminderCard(
                         reminder = reminder,
-                        isPast = true,
-                        converters = converters,
-                        onToggleComplete = { onToggleComplete(reminder) },
-                        onClick = { onOpenDetail(reminder) }
+                        onRestore = { onRestoreDeleted(reminder) },
+                        onDeleteForever = { onDeleteForever(reminder) }
                     )
                 }
-                item { Spacer(modifier = Modifier.height(6.dp)) }
-            }
 
-            if (upcomingOrNoTime.isNotEmpty()) {
+                if (displayedReminders.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 80.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Recycle is empty. Deleted reminders appear here before permanent removal.",
+                                color = TextSecondary,
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+                }
+            } else {
                 if (pastReminders.isNotEmpty()) {
                     item {
                         Text(
-                            text = "Upcoming",
+                            text = "Past",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = TextSecondary,
-                            modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
+                            modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(pastReminders, key = { it.id }) { reminder ->
+                        ReminderCard(
+                            reminder = reminder,
+                            isPast = true,
+                            converters = converters,
+                            onToggleComplete = { onToggleComplete(reminder) },
+                            onClick = { onOpenDetail(reminder) }
+                        )
+                    }
+                    item { Spacer(modifier = Modifier.height(6.dp)) }
+                }
+
+                if (upcomingOrNoTime.isNotEmpty()) {
+                    if (pastReminders.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Upcoming",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
+                            )
+                        }
+                    }
+                    items(upcomingOrNoTime, key = { it.id }) { reminder ->
+                        ReminderCard(
+                            reminder = reminder,
+                            isPast = false,
+                            converters = converters,
+                            onToggleComplete = { onToggleComplete(reminder) },
+                            onClick = { onOpenDetail(reminder) }
                         )
                     }
                 }
-                items(upcomingOrNoTime, key = { it.id }) { reminder ->
-                    ReminderCard(
-                        reminder = reminder,
-                        isPast = false,
-                        converters = converters,
-                        onToggleComplete = { onToggleComplete(reminder) },
-                        onClick = { onOpenDetail(reminder) }
-                    )
-                }
-            }
 
-            if (pastReminders.isEmpty() && upcomingOrNoTime.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 80.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "No reminders here yet. Type below or tap an icon to add one.",
-                            color = TextSecondary,
-                            fontSize = 15.sp
-                        )
+                if (pastReminders.isEmpty() && upcomingOrNoTime.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 80.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No reminders here yet. Type below or tap an icon to add one.",
+                                color = TextSecondary,
+                                fontSize = 15.sp
+                            )
+                        }
                     }
                 }
             }
@@ -433,14 +479,14 @@ fun HomeScreen(
             ) {
                 val totalActive = activeReminders.size
                 CategoryRow(
-                    isSelected = !showCompleted && selectedCategoryId == null,
+                    isSelected = !showCompleted && !showRecycle && selectedCategoryId == null,
                     iconTint = AccentBlue,
                     iconType = "ALL",
                     name = "All reminders",
                     isShared = false,
                     count = totalActive,
                     onClick = {
-                        onSelectCategory(null, false)
+                        onSelectCategory(null, false, false)
                         showCategorySheet = false
                     }
                 )
@@ -448,7 +494,7 @@ fun HomeScreen(
                 categories.forEach { cat ->
                     val count = activeReminders.count { it.categoryId == cat.id }
                     CategoryRow(
-                        isSelected = !showCompleted && selectedCategoryId == cat.id,
+                        isSelected = !showCompleted && !showRecycle && selectedCategoryId == cat.id,
                         iconTint = Color(cat.colorHex),
                         iconType = cat.iconType,
                         name = cat.name,
@@ -456,21 +502,34 @@ fun HomeScreen(
                         count = count,
                         onClick = {
                             quickCategoryId = cat.id
-                            onSelectCategory(cat.id, false)
+                            onSelectCategory(cat.id, false, false)
                             showCategorySheet = false
                         }
                     )
                 }
 
                 CategoryRow(
-                    isSelected = showCompleted,
+                    isSelected = showCompleted && !showRecycle,
                     iconTint = Color(0xFF43A047),
                     iconType = "DONE",
                     name = "Completed",
                     isShared = false,
                     count = completedReminders.size,
                     onClick = {
-                        onSelectCategory(selectedCategoryId, true)
+                        onSelectCategory(selectedCategoryId, true, false)
+                        showCategorySheet = false
+                    }
+                )
+
+                CategoryRow(
+                    isSelected = showRecycle,
+                    iconTint = PastTimeOrange,
+                    iconType = "RECYCLE",
+                    name = "Recycle",
+                    isShared = false,
+                    count = deletedReminders.size,
+                    onClick = {
+                        onSelectCategory(selectedCategoryId, false, true)
                         showCategorySheet = false
                     }
                 )
@@ -542,6 +601,61 @@ fun HomeScreen(
 }
 
 @Composable
+private fun RecycledReminderCard(
+    reminder: ReminderEntity,
+    onRestore: () -> Unit,
+    onDeleteForever: () -> Unit
+) {
+    Surface(
+        color = CardWhite,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = reminder.title.ifBlank { "Untitled reminder" },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                reminder.deletedAtMillis?.let { deletedAt ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+                    Text(
+                        text = "Deleted ${fmt.format(Date(deletedAt))}",
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            IconButton(onClick = onRestore) {
+                Icon(
+                    imageVector = Icons.Default.Restore,
+                    contentDescription = "Restore reminder",
+                    tint = AccentBlue
+                )
+            }
+            IconButton(onClick = onDeleteForever) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteForever,
+                    contentDescription = "Delete forever",
+                    tint = PastTimeOrange
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CategoryRow(
     isSelected: Boolean,
     iconTint: Color,
@@ -572,6 +686,7 @@ private fun CategoryRow(
             imageVector = when (iconType) {
                 "CHECK" -> Icons.Default.Edit
                 "DONE" -> Icons.Default.CheckCircle
+                "RECYCLE" -> Icons.Outlined.Delete
                 "ALL" -> Icons.AutoMirrored.Filled.List
                 else -> Icons.Default.Notifications
             },
