@@ -22,6 +22,7 @@ enum class AlertStrength(val label: String, val description: String) {
 }
 
 enum class RepeatUnit(val label: String, val pluralLabel: String) {
+    NONE("None", "none"),
     MINUTE("Minute", "minutes"),
     HOUR("Hour", "hours"),
     DAY("Day", "days"),
@@ -31,7 +32,7 @@ enum class RepeatUnit(val label: String, val pluralLabel: String) {
 
     companion object {
         fun fromName(name: String?): RepeatUnit {
-            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: DAY
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: NONE
         }
     }
 }
@@ -75,7 +76,7 @@ enum class RepeatDurationType {
 data class RepeatRule(
     val enabled: Boolean = false,
     val interval: Int = 1,
-    val unit: RepeatUnit = RepeatUnit.DAY,
+    val unit: RepeatUnit = RepeatUnit.NONE,
     val weekDays: List<Int> = emptyList(),
     val monthlyMode: MonthlyMode = MonthlyMode.DAY_OF_MONTH,
     val specificMonthDates: List<Int> = emptyList(),
@@ -85,9 +86,12 @@ data class RepeatRule(
     val durationCount: Int = 5,
     val untilDateMillis: Long? = null
 ) {
+    val isActive: Boolean
+        get() = unit != RepeatUnit.NONE
+
     fun toJsonString(): String {
         val obj = JSONObject()
-        obj.put("enabled", enabled)
+        obj.put("enabled", isActive)
         obj.put("interval", interval.coerceAtLeast(1))
         obj.put("unit", unit.name)
         obj.put("weekDays", JSONArray(weekDays))
@@ -103,8 +107,15 @@ data class RepeatRule(
         return obj.toString()
     }
 
+    fun getSummaryText(triggerMillis: Long?): String {
+        val cal = Calendar.getInstance().apply {
+            if (triggerMillis != null) timeInMillis = triggerMillis
+        }
+        return getSummaryText(cal)
+    }
+
     fun getSummaryText(baseCal: Calendar = Calendar.getInstance()): String {
-        if (!enabled) return "Does not repeat"
+        if (unit == RepeatUnit.NONE) return "Does not repeat"
         val everyText = if (interval == 1) {
             "Every ${unit.label.lowercase(Locale.getDefault())}"
         } else {
@@ -178,6 +189,7 @@ data class RepeatRule(
             if (raw.isNullOrBlank()) return RepeatRule()
             return try {
                 val obj = JSONObject(raw)
+                val unit = RepeatUnit.fromName(obj.optString("unit"))
                 val weekDaysArr = obj.optJSONArray("weekDays")
                 val weekDays = mutableListOf<Int>()
                 if (weekDaysArr != null) {
@@ -200,9 +212,9 @@ data class RepeatRule(
                     }
                 }
                 RepeatRule(
-                    enabled = obj.optBoolean("enabled", false),
+                    enabled = obj.optBoolean("enabled", unit != RepeatUnit.NONE),
                     interval = obj.optInt("interval", 1).coerceAtLeast(1),
-                    unit = RepeatUnit.fromName(obj.optString("unit")),
+                    unit = unit,
                     weekDays = weekDays,
                     monthlyMode = MonthlyMode.fromName(obj.optString("monthlyMode")),
                     specificMonthDates = monthDates,
@@ -227,18 +239,29 @@ data class ChecklistItem(
     val isChecked: Boolean = false
 )
 
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val colorHex: Long = 0xFF1E88E5,
+    val iconType: String = "BELL",
+    val isShared: Boolean = false
+)
+
 @Entity(tableName = "reminders")
 data class ReminderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val title: String,
     val notes: String = "",
-    val triggerAtMillis: Long? = null,
-    val category: String = "Uncategorized",
+    val triggerTimeMillis: Long? = null,
+    val isAllDay: Boolean = false,
+    val placeName: String? = null,
+    val categoryId: Long = 1L,
     val alertStrength: String = AlertStrength.MEDIUM.name,
     val repeatRuleJson: String = "",
     val checklistJson: String = "",
     val imageUri: String? = null,
-    val isFlagged: Boolean = false,
+    val isStarred: Boolean = false,
     val isCompleted: Boolean = false,
     val completedAtMillis: Long? = null,
     val isDeleted: Boolean = false,
@@ -249,9 +272,28 @@ data class ReminderEntity(
     fun getRepeatRule(): RepeatRule = RepeatRule.fromJsonString(repeatRuleJson)
 
     fun getChecklistItems(): List<ChecklistItem> {
-        if (checklistJson.isBlank()) return emptyList()
+        return Converters().jsonToChecklist(checklistJson)
+    }
+}
+
+class Converters {
+    fun checklistToJson(items: List<ChecklistItem>): String {
+        if (items.isEmpty()) return ""
+        val arr = JSONArray()
+        items.forEach { item ->
+            val obj = JSONObject()
+            obj.put("id", item.id)
+            obj.put("text", item.text)
+            obj.put("isChecked", item.isChecked)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    fun jsonToChecklist(raw: String?): List<ChecklistItem> {
+        if (raw.isNullOrBlank()) return emptyList()
         return try {
-            val arr = JSONArray(checklistJson)
+            val arr = JSONArray(raw)
             val list = mutableListOf<ChecklistItem>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -268,38 +310,13 @@ data class ReminderEntity(
             emptyList()
         }
     }
+
+    fun repeatRuleToJson(rule: RepeatRule): String = rule.toJsonString()
+
+    fun jsonToRepeatRule(raw: String?): RepeatRule = RepeatRule.fromJsonString(raw)
 }
 
-data class ReminderDraft(
-    val id: Long? = null,
-    val title: String = "",
-    val notes: String = "",
-    val hasDateTime: Boolean = false,
-    val year: Int = Calendar.getInstance().get(Calendar.YEAR),
-    val month: Int = Calendar.getInstance().get(Calendar.MONTH),
-    val dayOfMonth: Int = Calendar.getInstance().get(Calendar.DAY_OF_MONTH),
-    val hourOfDay: Int = 9,
-    val minute: Int = 0,
-    val category: String = "Uncategorized",
-    val alertStrength: AlertStrength = AlertStrength.MEDIUM,
-    val repeatRule: RepeatRule = RepeatRule(),
-    val checklist: List<ChecklistItem> = emptyList(),
-    val imageUri: String? = null,
-    val isFlagged: Boolean = false
-)
-
-fun List<ChecklistItem>.toChecklistJson(): String {
-    if (isEmpty()) return ""
-    val arr = JSONArray()
-    forEach { item ->
-        val obj = JSONObject()
-        obj.put("id", item.id)
-        obj.put("text", item.text)
-        obj.put("isChecked", item.isChecked)
-        arr.put(obj)
-    }
-    return arr.toString()
-}
+fun List<ChecklistItem>.toChecklistJson(): String = Converters().checklistToJson(this)
 
 fun Int.ordinalSuffix(): String {
     val mod100 = this % 100

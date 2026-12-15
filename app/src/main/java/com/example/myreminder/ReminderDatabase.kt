@@ -9,30 +9,26 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-
-class ReminderTypeConverters {
-    @TypeConverter
-    fun fromStringList(value: List<String>): String = value.joinToString(separator = "|||")
-
-    @TypeConverter
-    fun toStringList(value: String): List<String> =
-        if (value.isBlank()) emptyList() else value.split("|||")
-
-    @TypeConverter
-    fun fromIntList(value: List<Int>): String = value.joinToString(separator = ",")
-
-    @TypeConverter
-    fun toIntList(value: String): List<Int> =
-        if (value.isBlank()) emptyList() else value.split(",").mapNotNull { it.trim().toIntOrNull() }
-}
+import kotlinx.coroutines.launch
 
 @Dao
 interface ReminderDao {
-    @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND isCompleted = 0 ORDER BY CASE WHEN triggerAtMillis IS NULL THEN 1 ELSE 0 END, triggerAtMillis ASC, createdAtMillis DESC")
+    @Query("SELECT * FROM categories ORDER BY id ASC")
+    fun getAllCategories(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories ORDER BY id ASC")
+    suspend fun getAllCategoriesSync(): List<CategoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCategory(category: CategoryEntity): Long
+
+    @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND isCompleted = 0 ORDER BY CASE WHEN triggerTimeMillis IS NULL THEN 1 ELSE 0 END, triggerTimeMillis ASC, createdAtMillis DESC")
     fun getActiveReminders(): Flow<List<ReminderEntity>>
 
     @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND isCompleted = 1 ORDER BY completedAtMillis DESC, lastModifiedMillis DESC")
@@ -41,10 +37,10 @@ interface ReminderDao {
     @Query("SELECT * FROM reminders WHERE isDeleted = 1 ORDER BY deletedAtMillis DESC, lastModifiedMillis DESC")
     fun getDeletedReminders(): Flow<List<ReminderEntity>>
 
-    @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND isCompleted = 0 ORDER BY CASE WHEN triggerAtMillis IS NULL THEN 1 ELSE 0 END, triggerAtMillis ASC, createdAtMillis DESC")
+    @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND isCompleted = 0 ORDER BY CASE WHEN triggerTimeMillis IS NULL THEN 1 ELSE 0 END, triggerTimeMillis ASC, createdAtMillis DESC")
     suspend fun getActiveRemindersSync(): List<ReminderEntity>
 
-    @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND isCompleted = 0 AND triggerAtMillis IS NOT NULL ORDER BY triggerAtMillis ASC")
+    @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND isCompleted = 0 AND triggerTimeMillis IS NOT NULL ORDER BY triggerTimeMillis ASC")
     suspend fun getAllScheduledRemindersSync(): List<ReminderEntity>
 
     @Query("SELECT * FROM reminders WHERE id = :id LIMIT 1")
@@ -73,11 +69,11 @@ interface ReminderDao {
 }
 
 @Database(
-    entities = [ReminderEntity::class],
-    version = 2,
+    entities = [ReminderEntity::class, CategoryEntity::class],
+    version = 3,
     exportSchema = false
 )
-@TypeConverters(ReminderTypeConverters::class)
+@TypeConverters(Converters::class)
 abstract class ReminderDatabase : RoomDatabase() {
     abstract fun reminderDao(): ReminderDao
 
@@ -93,6 +89,19 @@ abstract class ReminderDatabase : RoomDatabase() {
                     "my_reminder_db"
                 )
                     .fallbackToDestructiveMigration()
+                    .addCallback(object : Callback() {
+                        override fun onCreate(db: SupportSQLiteDatabase) {
+                            super.onCreate(db)
+                            CoroutineScope(Dispatchers.IO).launch {
+                                INSTANCE?.reminderDao()?.let { dao ->
+                                    dao.insertCategory(CategoryEntity(id = 1L, name = "My reminders", colorHex = 0xFFFF9800, iconType = "BELL"))
+                                    dao.insertCategory(CategoryEntity(id = 2L, name = "Personal", colorHex = 0xFF1976D2, iconType = "BELL"))
+                                    dao.insertCategory(CategoryEntity(id = 3L, name = "Work", colorHex = 0xFF2E7D32, iconType = "CHECK"))
+                                    dao.insertCategory(CategoryEntity(id = 4L, name = "Shopping", colorHex = 0xFF8E24AA, iconType = "CHECK"))
+                                }
+                            }
+                        }
+                    })
                     .build()
                 INSTANCE = instance
                 instance

@@ -2,17 +2,16 @@ package com.example.myreminder
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -29,98 +29,108 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.text.DateFormatSymbols
+import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RepeatScreen(
-    baseTimeMillis: Long,
-    currentRule: RepeatRule,
-    onSaveRule: (RepeatRule) -> Unit,
-    onBack: () -> Unit
+    initialRule: RepeatRule,
+    baseTriggerMillis: Long?,
+    onBack: () -> Unit,
+    onDone: (RepeatRule) -> Unit
 ) {
     val context = LocalContext.current
-    val baseCal = remember(baseTimeMillis) {
-        Calendar.getInstance().apply { timeInMillis = baseTimeMillis }
+    val baseCal = remember(baseTriggerMillis) {
+        Calendar.getInstance().apply {
+            timeInMillis = baseTriggerMillis ?: System.currentTimeMillis()
+        }
     }
-    val dayOfMonth = baseCal.get(Calendar.DAY_OF_MONTH)
-    val dayOfWeek = baseCal.get(Calendar.DAY_OF_WEEK)
-    val weekOfMonth = ((dayOfMonth - 1) / 7) + 1
-    val monthZeroIndexed = baseCal.get(Calendar.MONTH)
-    val monthFullName = DateFormatSymbols.getInstance().months[monthZeroIndexed]
-    val monthShortName = DateFormatSymbols.getInstance().shortMonths[monthZeroIndexed]
-    val dayName = DateFormatSymbols.getInstance().weekdays[dayOfWeek]
 
-    var selectedUnit by remember {
-        mutableStateOf(if (currentRule.unit == RepeatUnit.NONE) RepeatUnit.WEEK else currentRule.unit)
+    var isEnabled by remember { mutableStateOf(initialRule.unit != RepeatUnit.NONE) }
+    var intervalText by remember { mutableStateOf(initialRule.interval.coerceAtLeast(1).toString()) }
+    var unit by remember {
+        mutableStateOf(if (initialRule.unit == RepeatUnit.NONE) RepeatUnit.DAY else initialRule.unit)
     }
-    var isDontRepeat by remember { mutableStateOf(currentRule.unit == RepeatUnit.NONE) }
-    var intervalText by remember { mutableStateOf(currentRule.interval.coerceAtLeast(1).toString()) }
     var weekDays by remember {
         mutableStateOf(
-            if (currentRule.weekDays.isNotEmpty()) currentRule.weekDays.toSet()
-            else setOf(dayOfWeek)
+            if (initialRule.weekDays.isNotEmpty()) initialRule.weekDays.toSet()
+            else setOf(baseCal.get(Calendar.DAY_OF_WEEK))
         )
     }
-    var monthlyMode by remember { mutableStateOf(currentRule.monthlyMode) }
+    var monthlyMode by remember { mutableStateOf(initialRule.monthlyMode) }
     var specificMonthDates by remember {
         mutableStateOf(
-            if (currentRule.specificMonthDates.isNotEmpty()) currentRule.specificMonthDates.toSet()
-            else setOf(dayOfMonth)
+            if (initialRule.specificMonthDates.isNotEmpty()) initialRule.specificMonthDates.toSet()
+            else setOf(baseCal.get(Calendar.DAY_OF_MONTH))
         )
     }
-    var yearlyMode by remember { mutableStateOf(currentRule.yearlyMode) }
+    var yearlyMode by remember { mutableStateOf(initialRule.yearlyMode) }
     var yearlyMonths by remember {
         mutableStateOf(
-            if (currentRule.yearlyMonths.isNotEmpty()) currentRule.yearlyMonths.toSet()
-            else setOf(monthZeroIndexed + 1)
+            if (initialRule.yearlyMonths.isNotEmpty()) initialRule.yearlyMonths.toSet()
+            else setOf(baseCal.get(Calendar.MONTH) + 1)
         )
     }
-    var durationType by remember { mutableStateOf(currentRule.durationType) }
-    var durationCountText by remember { mutableStateOf(currentRule.durationCount.coerceAtLeast(1).toString()) }
+    var durationType by remember { mutableStateOf(initialRule.durationType) }
+    var durationCountText by remember { mutableStateOf(initialRule.durationCount.coerceAtLeast(1).toString()) }
     var untilDateMillis by remember {
         mutableStateOf(
-            currentRule.untilDateMillis ?: Calendar.getInstance().apply {
-                timeInMillis = baseTimeMillis
-                add(Calendar.MONTH, 3)
-            }.timeInMillis
+            initialRule.untilDateMillis ?: (baseCal.timeInMillis + 30L * 24 * 60 * 60 * 1000)
         )
     }
 
+    var showUnitMenu by remember { mutableStateOf(false) }
     var showDateGridDialog by remember { mutableStateOf(false) }
     var showMonthGridDialog by remember { mutableStateOf(false) }
 
     fun buildCurrentRule(): RepeatRule {
-        val parsedInterval = intervalText.toIntOrNull()?.coerceAtLeast(1) ?: 1
-        val parsedCount = durationCountText.toIntOrNull()?.coerceAtLeast(1) ?: 5
+        if (!isEnabled) return RepeatRule(unit = RepeatUnit.NONE)
+        val parsedInterval = (intervalText.toIntOrNull() ?: 1).coerceIn(1, 999)
+        val parsedCount = (durationCountText.toIntOrNull() ?: 5).coerceIn(1, 999)
         return RepeatRule(
-            unit = if (isDontRepeat) RepeatUnit.NONE else selectedUnit,
             interval = parsedInterval,
-            weekDays = weekDays.toList().sorted(),
+            unit = unit,
+            weekDays = weekDays.sorted(),
             monthlyMode = monthlyMode,
-            specificMonthDates = specificMonthDates.toList().sorted(),
+            specificMonthDates = specificMonthDates.sorted(),
             yearlyMode = yearlyMode,
-            yearlyMonths = yearlyMonths.toList().sorted(),
+            yearlyMonths = yearlyMonths.sorted(),
             durationType = durationType,
             durationCount = parsedCount,
-            untilDateMillis = if (durationType == RepeatDurationType.UNTIL) untilDateMillis else null
+            untilDateMillis = if (durationType == RepeatDurationType.UNTIL_DATE) untilDateMillis else null
         )
     }
 
-    val previewRule = buildCurrentRule()
+    fun openUntilDatePicker() {
+        val cal = Calendar.getInstance().apply { timeInMillis = untilDateMillis }
+        DatePickerDialog(
+            context,
+            { _, year, month, day ->
+                cal.set(Calendar.YEAR, year)
+                cal.set(Calendar.MONTH, month)
+                cal.set(Calendar.DAY_OF_MONTH, day)
+                cal.set(Calendar.HOUR_OF_DAY, 23)
+                cal.set(Calendar.MINUTE, 59)
+                untilDateMillis = cal.timeInMillis
+                durationType = RepeatDurationType.UNTIL_DATE
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
 
     Scaffold(
         containerColor = BgGray,
@@ -130,27 +140,29 @@ fun RepeatScreen(
                     .fillMaxWidth()
                     .background(BgGray)
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { onSaveRule(buildCurrentRule()) }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Save Repeat",
-                        tint = TextPrimary
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = TextPrimary
+                        )
+                    }
+                    Text(
+                        text = "Repeat",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
                     )
                 }
-                Text(
-                    text = "Repeat",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = { onSaveRule(buildCurrentRule()) }) {
+                TextButton(onClick = { onDone(buildCurrentRule()) }) {
                     Text(
                         text = "Done",
-                        fontSize = 16.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = AccentBlue
                     )
@@ -163,179 +175,187 @@ fun RepeatScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = if (previewRule.unit == RepeatUnit.NONE) {
-                    "This reminder will not repeat."
-                } else {
-                    "This reminder will repeat ${previewRule.getSummaryText(baseTimeMillis).lowercase(Locale.getDefault())}."
-                },
-                fontSize = 15.sp,
-                color = TextSecondary,
-                modifier = Modifier.padding(horizontal = 6.dp)
-            )
-
             Surface(
                 color = CardWhite,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Don't repeat
-                    RepeatUnitRow(
-                        selected = isDontRepeat,
-                        onSelect = { isDontRepeat = true }
-                    ) {
-                        Text(
-                            text = "Don't repeat",
-                            fontSize = 17.sp,
-                            color = TextPrimary
-                        )
-                    }
-
-                    HorizontalDivider(color = DividerGray, modifier = Modifier.padding(horizontal = 18.dp))
-
-                    // Minute, Hour, Day, Week, Month, Year
-                    val units = listOf(
-                        RepeatUnit.MINUTE to "minute",
-                        RepeatUnit.HOUR to "hour",
-                        RepeatUnit.DAY to "day",
-                        RepeatUnit.WEEK to "week",
-                        RepeatUnit.MONTH to "month",
-                        RepeatUnit.YEAR to "year"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (isEnabled) "On" else "Off",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
                     )
+                    Switch(
+                        checked = isEnabled,
+                        onCheckedChange = { isEnabled = it }
+                    )
+                }
+            }
 
-                    units.forEachIndexed { idx, (unit, singularLabel) ->
-                        val isRowSelected = !isDontRepeat && selectedUnit == unit
-                        RepeatUnitRow(
-                            selected = isRowSelected,
-                            onSelect = {
-                                isDontRepeat = false
-                                selectedUnit = unit
-                            }
+            if (isEnabled) {
+                Surface(
+                    color = CardWhite,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "Every",
-                                    fontSize = 17.sp,
-                                    color = TextPrimary
+                            Text(
+                                text = "Every",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextPrimary
+                            )
+
+                            Surface(
+                                color = BgGray,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.width(68.dp)
+                            ) {
+                                BasicTextField(
+                                    value = intervalText,
+                                    onValueChange = { raw ->
+                                        val digits = raw.filter { it.isDigit() }.take(3)
+                                        intervalText = digits
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextPrimary
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                 )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .width(42.dp)
-                                        .padding(bottom = 2.dp),
-                                    contentAlignment = Alignment.Center
+                            }
+
+                            Box {
+                                Surface(
+                                    color = BgGray,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.clickable { showUnitMenu = true }
                                 ) {
-                                    BasicTextField(
-                                        value = if (isRowSelected) intervalText else "1",
-                                        onValueChange = { raw ->
-                                            isDontRepeat = false
-                                            selectedUnit = unit
-                                            intervalText = raw.filter { it.isDigit() }.take(3)
-                                        },
-                                        textStyle = TextStyle(
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val countNum = intervalText.toIntOrNull() ?: 1
+                                        Text(
+                                            text = if (countNum == 1) unit.label.lowercase(Locale.getDefault()) else unit.pluralLabel,
                                             fontSize = 17.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (isRowSelected) AccentBlue else TextPrimary,
-                                            textAlign = TextAlign.Center
-                                        ),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    HorizontalDivider(
-                                        color = if (isRowSelected) AccentBlue else TextSecondary,
-                                        thickness = 1.5.dp,
-                                        modifier = Modifier.align(Alignment.BottomCenter)
-                                    )
+                                            color = TextPrimary
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = null,
+                                            tint = TextPrimary
+                                        )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                val countNum = if (isRowSelected) (intervalText.toIntOrNull() ?: 1) else 1
-                                Text(
-                                    text = if (countNum > 1) "${singularLabel}s" else singularLabel,
-                                    fontSize = 17.sp,
-                                    color = TextPrimary
-                                )
-                            }
-                        }
 
-                        // Sub-options for Week: S M T W T F S circles
-                        if (isRowSelected && unit == RepeatUnit.WEEK) {
-                            val dayItems = listOf(
-                                Calendar.SUNDAY to "S",
-                                Calendar.MONDAY to "M",
-                                Calendar.TUESDAY to "T",
-                                Calendar.WEDNESDAY to "W",
-                                Calendar.THURSDAY to "T",
-                                Calendar.FRIDAY to "F",
-                                Calendar.SATURDAY to "S"
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                dayItems.forEach { (calDay, letter) ->
-                                    val active = weekDays.contains(calDay)
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(if (active) AccentBlue.copy(alpha = 0.12f) else Color.Transparent)
-                                            .border(
-                                                width = if (active) 1.5.dp else 0.dp,
-                                                color = if (active) AccentBlue else Color.Transparent,
-                                                shape = CircleShape
-                                            )
-                                            .clickable {
-                                                weekDays = if (active && weekDays.size > 1) {
-                                                    weekDays - calDay
-                                                } else {
-                                                    weekDays + calDay
-                                                }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = letter,
-                                            fontSize = 15.sp,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (active) AccentBlue else TextPrimary
+                                DropdownMenu(
+                                    expanded = showUnitMenu,
+                                    onDismissRequest = { showUnitMenu = false },
+                                    containerColor = CardWhite
+                                ) {
+                                    listOf(
+                                        RepeatUnit.MINUTE,
+                                        RepeatUnit.HOUR,
+                                        RepeatUnit.DAY,
+                                        RepeatUnit.WEEK,
+                                        RepeatUnit.MONTH,
+                                        RepeatUnit.YEAR
+                                    ).forEach { u ->
+                                        DropdownMenuItem(
+                                            text = { Text(u.label) },
+                                            onClick = {
+                                                unit = u
+                                                showUnitMenu = false
+                                            }
                                         )
                                     }
                                 }
                             }
                         }
 
-                        // Sub-options for Month: 3 pill buttons matching Samsung Reminder
-                        if (isRowSelected && unit == RepeatUnit.MONTH) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                        if (unit == RepeatUnit.WEEK) {
+                            val dayLetters = listOf("S", "M", "T", "W", "T", "F", "S")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                RepeatOptionPill(
+                                dayLetters.forEachIndexed { idx, letter ->
+                                    val dow = idx + 1
+                                    val selected = dow in weekDays
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(if (selected) AccentBlue else BgGray)
+                                            .clickable {
+                                                weekDays = if (selected && weekDays.size > 1) {
+                                                    weekDays - dow
+                                                } else {
+                                                    weekDays + dow
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = letter,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) Color.White else TextPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (unit == RepeatUnit.MONTH) {
+                            val dayOfMonth = baseCal.get(Calendar.DAY_OF_MONTH)
+                            val weekOfMonth = ((dayOfMonth - 1) / 7) + 1
+                            val fullDays = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+                            val dowName = fullDays.getOrNull(baseCal.get(Calendar.DAY_OF_WEEK) - 1) ?: "day"
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                RepeatChoicePill(
                                     text = "Repeat on the ${dayOfMonth.ordinalSuffix()}",
                                     selected = monthlyMode == MonthlyMode.DAY_OF_MONTH,
                                     onClick = { monthlyMode = MonthlyMode.DAY_OF_MONTH }
                                 )
-                                RepeatOptionPill(
-                                    text = "Repeat on the ${weekOfMonth.ordinalSuffix()} $dayName",
+                                RepeatChoicePill(
+                                    text = "Repeat on the ${weekOfMonth.ordinalSuffix()} $dowName",
                                     selected = monthlyMode == MonthlyMode.NTH_WEEKDAY,
                                     onClick = { monthlyMode = MonthlyMode.NTH_WEEKDAY }
                                 )
-                                val datesLabel = if (monthlyMode == MonthlyMode.SPECIFIC_DATES && specificMonthDates.isNotEmpty()) {
-                                    "Repeat on the ${specificMonthDates.sorted().joinToString(", ") { it.ordinalSuffix() }}"
-                                } else {
-                                    "Select dates to repeat"
-                                }
-                                RepeatOptionPill(
-                                    text = datesLabel,
+                                RepeatChoicePill(
+                                    text = if (specificMonthDates.size > 1) {
+                                        "Select dates to repeat (${specificMonthDates.sorted().joinToString(", ") { it.ordinalSuffix() }})"
+                                    } else {
+                                        "Select dates to repeat"
+                                    },
                                     selected = monthlyMode == MonthlyMode.SPECIFIC_DATES,
                                     onClick = {
                                         monthlyMode = MonthlyMode.SPECIFIC_DATES
@@ -345,33 +365,27 @@ fun RepeatScreen(
                             }
                         }
 
-                        // Sub-options for Year: 3 pill buttons matching Samsung Reminder
-                        if (isRowSelected && unit == RepeatUnit.YEAR) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                RepeatOptionPill(
-                                    text = "Repeat on $monthShortName ${dayOfMonth.ordinalSuffix()}",
+                        if (unit == RepeatUnit.YEAR) {
+                            val monthNames = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+                            val monthShort = monthNames.getOrNull(baseCal.get(Calendar.MONTH)) ?: "Jan"
+                            val dayOfMonth = baseCal.get(Calendar.DAY_OF_MONTH)
+                            val weekOfMonth = ((dayOfMonth - 1) / 7) + 1
+                            val fullDays = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+                            val dowName = fullDays.getOrNull(baseCal.get(Calendar.DAY_OF_WEEK) - 1) ?: "day"
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                RepeatChoicePill(
+                                    text = "Repeat on $monthShort ${dayOfMonth.ordinalSuffix()}",
                                     selected = yearlyMode == YearlyMode.DATE_OF_YEAR,
                                     onClick = { yearlyMode = YearlyMode.DATE_OF_YEAR }
                                 )
-                                RepeatOptionPill(
-                                    text = "Repeat on the ${weekOfMonth.ordinalSuffix()} $dayName of $monthShortName",
+                                RepeatChoicePill(
+                                    text = "Repeat on the ${weekOfMonth.ordinalSuffix()} $dowName of $monthShort",
                                     selected = yearlyMode == YearlyMode.NTH_WEEKDAY_OF_MONTH,
                                     onClick = { yearlyMode = YearlyMode.NTH_WEEKDAY_OF_MONTH }
                                 )
-                                val monthsLabel = if (yearlyMode == YearlyMode.SPECIFIC_MONTHS && yearlyMonths.isNotEmpty()) {
-                                    val shortNames = DateFormatSymbols.getInstance().shortMonths
-                                    val picked = yearlyMonths.sorted().mapNotNull { shortNames.getOrNull(it - 1) }
-                                    "Repeat in ${picked.joinToString(", ")} on the ${dayOfMonth.ordinalSuffix()}"
-                                } else {
-                                    "Select months to repeat on the ${dayOfMonth.ordinalSuffix()} day"
-                                }
-                                RepeatOptionPill(
-                                    text = monthsLabel,
+                                RepeatChoicePill(
+                                    text = "Select months to repeat on the ${dayOfMonth.ordinalSuffix()} day",
                                     selected = yearlyMode == YearlyMode.SPECIFIC_MONTHS,
                                     onClick = {
                                         yearlyMode = YearlyMode.SPECIFIC_MONTHS
@@ -381,251 +395,259 @@ fun RepeatScreen(
                             }
                         }
 
-                        if (idx < units.lastIndex) {
-                            HorizontalDivider(color = DividerGray, modifier = Modifier.padding(horizontal = 18.dp))
-                        }
+                        Text(
+                            text = buildCurrentRule().getSummaryText(baseTriggerMillis),
+                            fontSize = 14.sp,
+                            color = TextSecondary
+                        )
                     }
                 }
-            }
-
-            if (!isDontRepeat) {
-                Text(
-                    text = "Duration",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary,
-                    modifier = Modifier.padding(start = 6.dp)
-                )
 
                 Surface(
                     color = CardWhite,
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        RepeatUnitRow(
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Duration",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+
+                        DurationRadioRow(
+                            label = "Forever",
                             selected = durationType == RepeatDurationType.FOREVER,
-                            onSelect = { durationType = RepeatDurationType.FOREVER }
-                        ) {
-                            Text("Forever", fontSize = 17.sp, color = TextPrimary)
-                        }
+                            onClick = { durationType = RepeatDurationType.FOREVER }
+                        )
 
-                        HorizontalDivider(color = DividerGray, modifier = Modifier.padding(horizontal = 18.dp))
-
-                        RepeatUnitRow(
-                            selected = durationType == RepeatDurationType.COUNT,
-                            onSelect = { durationType = RepeatDurationType.COUNT }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { durationType = RepeatDurationType.COUNT }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Specific number of times", fontSize = 17.sp, color = TextPrimary)
-                                if (durationType == RepeatDurationType.COUNT) {
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Box(
-                                        modifier = Modifier.width(48.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        BasicTextField(
-                                            value = durationCountText,
-                                            onValueChange = { raw ->
-                                                durationCountText = raw.filter { it.isDigit() }.take(3)
-                                            },
-                                            textStyle = TextStyle(
-                                                fontSize = 17.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = AccentBlue,
-                                                textAlign = TextAlign.Center
-                                            ),
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        HorizontalDivider(
-                                            color = AccentBlue,
-                                            thickness = 1.5.dp,
-                                            modifier = Modifier.align(Alignment.BottomCenter)
-                                        )
-                                    }
+                            RadioButton(
+                                selected = durationType == RepeatDurationType.COUNT,
+                                onClick = { durationType = RepeatDurationType.COUNT }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Specific number of times", fontSize = 16.sp, color = TextPrimary)
+                            if (durationType == RepeatDurationType.COUNT) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Surface(
+                                    color = BgGray,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.width(60.dp)
+                                ) {
+                                    BasicTextField(
+                                        value = durationCountText,
+                                        onValueChange = { raw ->
+                                            durationCountText = raw.filter { it.isDigit() }.take(3)
+                                        },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextPrimary
+                                        ),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
                                 }
                             }
                         }
 
-                        HorizontalDivider(color = DividerGray, modifier = Modifier.padding(horizontal = 18.dp))
-
-                        RepeatUnitRow(
-                            selected = durationType == RepeatDurationType.UNTIL,
-                            onSelect = {
-                                durationType = RepeatDurationType.UNTIL
-                                val cal = Calendar.getInstance().apply { timeInMillis = untilDateMillis }
-                                DatePickerDialog(
-                                    context,
-                                    { _, y, m, d ->
-                                        val picked = Calendar.getInstance().apply {
-                                            set(y, m, d, 23, 59, 59)
-                                        }
-                                        untilDateMillis = picked.timeInMillis
-                                    },
-                                    cal.get(Calendar.YEAR),
-                                    cal.get(Calendar.MONTH),
-                                    cal.get(Calendar.DAY_OF_MONTH)
-                                ).show()
-                            }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { openUntilDatePicker() }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Until", fontSize = 17.sp, color = TextPrimary)
-                                if (durationType == RepeatDurationType.UNTIL) {
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    val fmt = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+                                RadioButton(
+                                    selected = durationType == RepeatDurationType.UNTIL_DATE,
+                                    onClick = { openUntilDatePicker() }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Until", fontSize = 16.sp, color = TextPrimary)
+                            }
+
+                            Surface(
+                                color = BgGray,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.clickable { openUntilDatePicker() }
+                            ) {
+                                val untilStr = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
+                                    .format(Date(untilDateMillis))
+                                Text(
+                                    text = untilStr,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (durationType == RepeatDurationType.UNTIL_DATE) AccentBlue else TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDateGridDialog) {
+        Dialog(onDismissRequest = { showDateGridDialog = false }) {
+            Surface(
+                color = CardWhite,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        text = "Select dates",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                    val rows = (1..31).chunked(7)
+                    rows.forEach { rowDates ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowDates.forEach { day ->
+                                val selected = day in specificMonthDates
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) AccentBlue else BgGray)
+                                        .clickable {
+                                            specificMonthDates = if (selected && specificMonthDates.size > 1) {
+                                                specificMonthDates - day
+                                            } else {
+                                                specificMonthDates + day
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Text(
-                                        text = fmt.format(Date(untilDateMillis)),
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = AccentBlue
+                                        text = day.toString(),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color.White else TextPrimary
                                     )
                                 }
                             }
                         }
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-        }
-    }
-
-    if (showDateGridDialog) {
-        AlertDialog(
-            onDismissRequest = { showDateGridDialog = false },
-            title = { Text("Select dates to repeat", fontWeight = FontWeight.Bold) },
-            text = {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(7),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.heightIn(max = 280.dp)
-                ) {
-                    items((1..31).toList()) { dateNum ->
-                        val active = specificMonthDates.contains(dateNum)
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (active) AccentBlue else BgGray)
-                                .clickable {
-                                    specificMonthDates = if (active && specificMonthDates.size > 1) {
-                                        specificMonthDates - dateNum
-                                    } else {
-                                        specificMonthDates + dateNum
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = dateNum.toString(),
-                                fontSize = 13.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                color = if (active) Color.White else TextPrimary
-                            )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showDateGridDialog = false }) {
+                            Text("Done", color = AccentBlue, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showDateGridDialog = false }) {
-                    Text("Done", fontWeight = FontWeight.Bold, color = AccentBlue)
-                }
             }
-        )
+        }
     }
 
     if (showMonthGridDialog) {
-        val shortMonths = DateFormatSymbols.getInstance().shortMonths
-        AlertDialog(
-            onDismissRequest = { showMonthGridDialog = false },
-            title = { Text("Select months (${dayOfMonth.ordinalSuffix()} day)", fontWeight = FontWeight.Bold) },
-            text = {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.heightIn(max = 220.dp)
-                ) {
-                    items((1..12).toList()) { mNum ->
-                        val active = yearlyMonths.contains(mNum)
-                        Box(
+        Dialog(onDismissRequest = { showMonthGridDialog = false }) {
+            Surface(
+                color = CardWhite,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        text = "Select months",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                    val monthLabels = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+                    monthLabels.chunked(4).forEachIndexed { rowIdx, chunk ->
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) AccentBlue else BgGray)
-                                .clickable {
-                                    yearlyMonths = if (active && yearlyMonths.size > 1) {
-                                        yearlyMonths - mNum
-                                    } else {
-                                        yearlyMonths + mNum
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            chunk.forEachIndexed { colIdx, label ->
+                                val monthNum = rowIdx * 4 + colIdx + 1
+                                val selected = monthNum in yearlyMonths
+                                Surface(
+                                    color = if (selected) AccentBlue else BgGray,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            yearlyMonths = if (selected && yearlyMonths.size > 1) {
+                                                yearlyMonths - monthNum
+                                            } else {
+                                                yearlyMonths + monthNum
+                                            }
+                                        }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) Color.White else TextPrimary
+                                        )
                                     }
                                 }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = shortMonths.getOrNull(mNum - 1) ?: mNum.toString(),
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                color = if (active) Color.White else TextPrimary
-                            )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showMonthGridDialog = false }) {
+                            Text("Done", color = AccentBlue, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showMonthGridDialog = false }) {
-                    Text("Done", fontWeight = FontWeight.Bold, color = AccentBlue)
-                }
             }
-        )
-    }
-}
-
-@Composable
-private fun RepeatUnitRow(
-    selected: Boolean,
-    onSelect: () -> Unit,
-    content: @Composable () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onSelect)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .border(
-                    width = if (selected) 6.dp else 1.5.dp,
-                    color = if (selected) AccentBlue else Color(0xFFBDBDBD),
-                    shape = CircleShape
-                )
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Box(modifier = Modifier.weight(1f)) {
-            content()
         }
     }
 }
 
 @Composable
-private fun RepeatOptionPill(
+private fun RepeatChoicePill(
     text: String,
     selected: Boolean,
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(50),
-        color = CardWhite,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) AccentBlue else Color(0xFFD6D6D6)
-        ),
+        color = if (selected) AccentBlue.copy(alpha = 0.14f) else BgGray,
+        shape = RoundedCornerShape(16.dp),
+        border = if (selected) BorderStroke(1.5.dp, AccentBlue) else null,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
@@ -633,81 +655,66 @@ private fun RepeatOptionPill(
         Text(
             text = text,
             fontSize = 15.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) AccentBlue else TextSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) AccentBlue else TextPrimary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
         )
     }
 }
 
 @Composable
-private fun RememberedUriImage(
-    uriString: String,
-    modifier: Modifier = Modifier
+private fun DurationRadioRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val bitmap: ImageBitmap? = remember(uriString) {
-        try {
-            val uri = Uri.parse(uriString)
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)?.asImageBitmap()
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = "Reminder image",
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-        )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text = label, fontSize = 16.sp, color = TextPrimary)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(
-    title: String,
-    checklist: List<ChecklistItem>,
-    imageUri: String?,
-    triggerMillis: Long?,
-    isAllDay: Boolean,
-    placeName: String,
-    categoryName: String,
-    categoryColor: Long,
-    alertStrength: AlertStrength,
-    repeatRule: RepeatRule,
-    isStarred: Boolean,
-    lastModifiedMillis: Long,
-    onToggleStar: () -> Unit,
-    onToggleChecklistItem: (String) -> Unit,
-    onQuickReschedule: (Long) -> Unit,
+    reminder: ReminderEntity,
+    category: CategoryEntity?,
+    converters: Converters,
     onBack: () -> Unit,
-    onComplete: () -> Unit,
     onEdit: () -> Unit,
+    onToggleComplete: () -> Unit,
+    onToggleChecklistItem: (String) -> Unit,
+    onRescheduleMillis: (Long) -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
+    val checklist = remember(reminder.checklistJson) { converters.jsonToChecklist(reminder.checklistJson) }
+    val repeatRule = remember(reminder.repeatRuleJson) { converters.jsonToRepeatRule(reminder.repeatRuleJson) }
 
     fun openDirectDateTimePicker() {
         val cal = Calendar.getInstance().apply {
-            timeInMillis = triggerMillis ?: (System.currentTimeMillis() + 3_600_000L)
+            timeInMillis = reminder.triggerTimeMillis ?: (System.currentTimeMillis() + 3600_000L)
         }
         DatePickerDialog(
             context,
             { _, year, month, day ->
+                cal.set(Calendar.YEAR, year)
+                cal.set(Calendar.MONTH, month)
+                cal.set(Calendar.DAY_OF_MONTH, day)
                 TimePickerDialog(
                     context,
                     { _, hour, minute ->
-                        val updated = Calendar.getInstance().apply {
-                            set(year, month, day, hour, minute, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        onQuickReschedule(updated.timeInMillis)
+                        cal.set(Calendar.HOUR_OF_DAY, hour)
+                        cal.set(Calendar.MINUTE, minute)
+                        cal.set(Calendar.SECOND, 0)
+                        onRescheduleMillis(cal.timeInMillis)
                     },
                     cal.get(Calendar.HOUR_OF_DAY),
                     cal.get(Calendar.MINUTE),
@@ -728,7 +735,7 @@ fun DetailScreen(
                     .fillMaxWidth()
                     .background(BgGray)
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -739,31 +746,72 @@ fun DetailScreen(
                         tint = TextPrimary
                     )
                 }
-                IconButton(onClick = onToggleStar) {
-                    Icon(
-                        imageVector = if (isStarred) Icons.Default.Star else Icons.Outlined.StarBorder,
-                        contentDescription = "Star",
-                        tint = if (isStarred) Color(0xFFFFB300) else TextPrimary
+                TextButton(onClick = onEdit) {
+                    Text(
+                        text = "Edit",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentBlue
                     )
                 }
             }
         },
         bottomBar = {
             Surface(
-                color = BgGray,
+                color = CardWhite,
+                shadowElevation = 8.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(vertical = 8.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    DetailBottomAction(Icons.Outlined.CheckCircle, "Complete", onComplete)
-                    DetailBottomAction(Icons.Outlined.Edit, "Edit", onEdit)
-                    DetailBottomAction(Icons.Outlined.Share, "Share", onShare)
-                    DetailBottomAction(Icons.Outlined.Delete, "Delete", onDelete)
+                    TextButton(onClick = onToggleComplete) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = if (reminder.isCompleted) Icons.Default.Refresh else Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = AccentBlue
+                            )
+                            Text(
+                                text = if (reminder.isCompleted) "Restore" else "Complete",
+                                fontSize = 12.sp,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                    TextButton(onClick = onShare) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = null,
+                                tint = TextPrimary
+                            )
+                            Text(
+                                text = "Share",
+                                fontSize = 12.sp,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                    TextButton(onClick = onDelete) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = null,
+                                tint = PastTimeOrange
+                            )
+                            Text(
+                                text = "Delete",
+                                fontSize = 12.sp,
+                                color = PastTimeOrange
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -787,12 +835,27 @@ fun DetailScreen(
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        text = title.ifBlank { "Untitled reminder" },
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = reminder.title.ifBlank { "Untitled reminder" },
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            textDecoration = if (reminder.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (reminder.isStarred) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = "Starred",
+                                tint = Color(0xFFFFB300)
+                            )
+                        }
+                    }
 
                     if (checklist.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -804,10 +867,24 @@ fun DetailScreen(
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Checkbox(
-                                        checked = item.isChecked,
-                                        onCheckedChange = { onToggleChecklistItem(item.id) }
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .border(1.5.dp, Color(0xFF9E9E9E), CircleShape)
+                                            .background(if (item.isChecked) AccentBlue else Color.Transparent),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (item.isChecked) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
                                     Text(
                                         text = item.text,
                                         fontSize = 16.sp,
@@ -819,72 +896,64 @@ fun DetailScreen(
                         }
                     }
 
-                    if (!imageUri.isNullOrBlank()) {
-                        RememberedUriImage(
-                            uriString = imageUri,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                        )
+                    if (!reminder.imageUri.isNullOrBlank()) {
+                        RememberedUriImage(uriString = reminder.imageUri)
                     }
 
                     HorizontalDivider(color = DividerGray)
 
-                    // Tappable Date & Time Row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable { openDirectDateTimePicker() }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Outlined.AccessTime, contentDescription = null, tint = AccentBlue)
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            if (triggerMillis != null) {
-                                val fmt = if (isAllDay) {
-                                    SimpleDateFormat("EEEE, MMM d, yyyy", Locale.getDefault())
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarToday,
+                                contentDescription = "Date and time",
+                                tint = AccentBlue
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            val timeLabel = if (reminder.triggerTimeMillis != null) {
+                                val fmt = if (reminder.isAllDay) {
+                                    SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
                                 } else {
-                                    SimpleDateFormat("EEEE, MMM d, yyyy • h:mm a", Locale.getDefault())
+                                    SimpleDateFormat("EEE, MMM d, yyyy 'at' h:mm a", Locale.getDefault())
                                 }
-                                Text(
-                                    text = fmt.format(Date(triggerMillis)),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextPrimary
-                                )
+                                fmt.format(Date(reminder.triggerTimeMillis))
                             } else {
-                                Text(
-                                    text = "Tap to set date & time",
-                                    fontSize = 15.sp,
-                                    color = AccentBlue
-                                )
+                                "Tap to set date & time"
                             }
-                            if (repeatRule.unit != RepeatUnit.NONE) {
-                                Text(
-                                    text = repeatRule.getSummaryText(triggerMillis),
-                                    fontSize = 13.sp,
-                                    color = TextSecondary
-                                )
-                            }
+                            Text(
+                                text = timeLabel,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentBlue
+                            )
                         }
-                        Icon(Icons.Default.Edit, contentDescription = "Change time", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Change time",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
 
-                    // Quick-reschedule chips
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AssistChip(
-                            onClick = { onQuickReschedule(System.currentTimeMillis() + 15 * 60_000L) },
-                            label = { Text("+15 min", fontSize = 12.sp) }
+                            onClick = { onRescheduleMillis(System.currentTimeMillis() + 15 * 60_000L) },
+                            label = { Text("+15 min", fontSize = 13.sp) }
                         )
                         AssistChip(
-                            onClick = { onQuickReschedule(System.currentTimeMillis() + 60 * 60_000L) },
-                            label = { Text("+1 hour", fontSize = 12.sp) }
+                            onClick = { onRescheduleMillis(System.currentTimeMillis() + 3600_000L) },
+                            label = { Text("+1 hour", fontSize = 13.sp) }
                         )
                         AssistChip(
                             onClick = {
@@ -894,65 +963,118 @@ fun DetailScreen(
                                     set(Calendar.MINUTE, 0)
                                     set(Calendar.SECOND, 0)
                                 }
-                                onQuickReschedule(cal.timeInMillis)
+                                onRescheduleMillis(cal.timeInMillis)
                             },
-                            label = { Text("Tomorrow 9 AM", fontSize = 12.sp) }
+                            label = { Text("Tomorrow 9 AM", fontSize = 13.sp) }
                         )
                     }
 
-                    if (placeName.isNotBlank()) {
+                    if (repeatRule.unit != RepeatUnit.NONE) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = TextSecondary)
+                            Icon(
+                                imageVector = Icons.Default.Repeat,
+                                contentDescription = null,
+                                tint = TextSecondary
+                            )
                             Spacer(modifier = Modifier.width(14.dp))
-                            Text(text = placeName, fontSize = 15.sp, color = TextPrimary)
+                            Text(
+                                text = repeatRule.getSummaryText(reminder.triggerTimeMillis),
+                                fontSize = 15.sp,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+
+                    if (!reminder.placeName.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    try {
+                                        val mapUri = Uri.parse("geo:0,0?q=" + Uri.encode(reminder.placeName))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, mapUri))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "No map app found", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocationOn,
+                                contentDescription = null,
+                                tint = AccentBlue
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = reminder.placeName,
+                                fontSize = 16.sp,
+                                color = AccentBlue
+                            )
+                        }
+                    }
+
+                    if (reminder.triggerTimeMillis != null) {
+                        val strength = AlertStrength.fromName(reminder.alertStrength)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = null,
+                                tint = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = "Alert: ${strength.label}",
+                                fontSize = 15.sp,
+                                color = TextPrimary
+                            )
                         }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = TextSecondary)
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Text(text = "Alert: ${alertStrength.label}", fontSize = 15.sp, color = TextPrimary)
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(Color(categoryColor))
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = null,
+                            tint = Color(category?.colorHex ?: 0xFFFF9800)
                         )
-                        Spacer(modifier = Modifier.width(18.dp))
-                        Text(text = categoryName, fontSize = 15.sp, color = TextPrimary)
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            text = category?.name ?: "My reminders",
+                            fontSize = 15.sp,
+                            color = TextPrimary
+                        )
                     }
                 }
             }
-
-            val modFmt = SimpleDateFormat("MMM d, yyyy 'at' h:mm a", Locale.getDefault())
-            Text(
-                text = "Last modified: ${modFmt.format(Date(lastModifiedMillis))}",
-                fontSize = 12.sp,
-                color = TextSecondary,
-                modifier = Modifier.padding(start = 8.dp)
-            )
         }
     }
 }
 
 @Composable
-private fun DetailBottomAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-    ) {
-        Icon(imageVector = icon, contentDescription = label, tint = TextPrimary, modifier = Modifier.size(22.dp))
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(text = label, fontSize = 12.sp, color = TextPrimary)
+private fun RememberedUriImage(uriString: String) {
+    val context = LocalContext.current
+    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = uriString) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val uri = Uri.parse(uriString)
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    bitmap?.let { bmp ->
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = "Attached image",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+                .clip(RoundedCornerShape(14.dp))
+        )
     }
 }

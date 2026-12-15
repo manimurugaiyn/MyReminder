@@ -3,473 +3,467 @@ package com.example.myreminder
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Rect
 import android.net.Uri
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
-import java.util.UUID
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
 import kotlin.math.abs
 
 data class ImportedReminderCandidate(
-    val id: String = UUID.randomUUID().toString(),
     val title: String,
     val triggerTimeMillis: Long? = null,
-    val repeatRule: RepeatRule = RepeatRule(),
+    val repeatRule: RepeatRule = RepeatRule(unit = RepeatUnit.NONE),
     val isSelected: Boolean = true
 )
 
 object ReminderImporter {
 
-    private val MONTH_MAP = mapOf(
-        "jan" to Calendar.JANUARY, "january" to Calendar.JANUARY,
-        "feb" to Calendar.FEBRUARY, "february" to Calendar.FEBRUARY,
-        "mar" to Calendar.MARCH, "march" to Calendar.MARCH,
-        "apr" to Calendar.APRIL, "april" to Calendar.APRIL,
-        "may" to Calendar.MAY,
-        "jun" to Calendar.JUNE, "june" to Calendar.JUNE,
-        "jul" to Calendar.JULY, "july" to Calendar.JULY,
-        "aug" to Calendar.AUGUST, "august" to Calendar.AUGUST,
-        "sep" to Calendar.SEPTEMBER, "sept" to Calendar.SEPTEMBER, "september" to Calendar.SEPTEMBER,
-        "oct" to Calendar.OCTOBER, "october" to Calendar.OCTOBER,
-        "nov" to Calendar.NOVEMBER, "november" to Calendar.NOVEMBER,
-        "dec" to Calendar.DECEMBER, "december" to Calendar.DECEMBER
-    )
-
-    private val DAY_PREFIX_REGEX = Regex(
-        "^(mon|monday|tue|tues|tuesday|wed|wednesday|thu|thur|thurs|thursday|fri|friday|sat|saturday|sun|sunday|today|tomorrow)\\b",
-        RegexOption.IGNORE_CASE
-    )
-
-    private val DATE_LINE_REGEX = Regex(
-        "^(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*,?\\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?\\s+\\d{1,2}(?:,?\\s+\\d{4})?(?:,?\\s+\\d{1,2}:\\d{2}\\s*[ap]\\.?m\\.?)?$",
-        RegexOption.IGNORE_CASE
-    )
-
-    private val MONTH_HEADER_REGEX = Regex(
-        "^(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)(\\s+\\d{4})?$",
-        RegexOption.IGNORE_CASE
-    )
-
-    fun parseVoiceInput(rawText: String): Pair<String, Long?> {
-        val cleaned = rawText.trim()
-        if (cleaned.isBlank()) return "" to null
-
-        val lower = cleaned.lowercase(Locale.getDefault())
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        var hasDetectedTime = false
-        var titleCandidate = cleaned
-
-        val inRegex = Regex("\\bin\\s+(\\d+)\\s+(minute|minutes|min|mins|hour|hours|hr|hrs)\\b")
-        inRegex.find(lower)?.let { match ->
-            val amount = match.groupValues[1].toIntOrNull() ?: 0
-            val unit = match.groupValues[2]
-            if (amount > 0) {
-                if (unit.startsWith("hour") || unit.startsWith("hr")) {
-                    cal.add(Calendar.HOUR_OF_DAY, amount)
-                } else {
-                    cal.add(Calendar.MINUTE, amount)
-                }
-                hasDetectedTime = true
-                titleCandidate = titleCandidate.replace(match.value, "", ignoreCase = true)
-            }
-        }
-
-        if (lower.contains("tomorrow")) {
-            cal.add(Calendar.DAY_OF_YEAR, 1)
-            hasDetectedTime = true
-            titleCandidate = titleCandidate.replace(Regex("\\btomorrow\\b", RegexOption.IGNORE_CASE), "")
-        } else if (lower.contains("tonight")) {
-            cal.set(Calendar.HOUR_OF_DAY, 20)
-            cal.set(Calendar.MINUTE, 0)
-            hasDetectedTime = true
-            titleCandidate = titleCandidate.replace(Regex("\\btonight\\b", RegexOption.IGNORE_CASE), "")
-        } else if (lower.contains("today")) {
-            hasDetectedTime = true
-            titleCandidate = titleCandidate.replace(Regex("\\btoday\\b", RegexOption.IGNORE_CASE), "")
-        }
-
-        val timeRegex = Regex("\\b(?:at\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*(a\\.?m\\.?|p\\.?m\\.?)\\b")
-        timeRegex.find(lower)?.let { match ->
-            var hour = match.groupValues[1].toIntOrNull() ?: 9
-            val minute = match.groupValues[2].toIntOrNull() ?: 0
-            val ampm = match.groupValues[3].replace(".", "")
-
-            if (ampm == "pm" && hour in 1..11) hour += 12
-            if (ampm == "am" && hour == 12) hour = 0
-
-            cal.set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
-            cal.set(Calendar.MINUTE, minute.coerceIn(0, 59))
-            if (!lower.contains("tomorrow") && !lower.contains("today") && cal.timeInMillis <= System.currentTimeMillis()) {
-                cal.add(Calendar.DAY_OF_YEAR, 1)
-            }
-            hasDetectedTime = true
-            titleCandidate = titleCandidate.replace(match.value, "", ignoreCase = true)
-        }
-
-        val finalTitle = titleCandidate
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
-            .ifBlank { cleaned }
-
-        return finalTitle to (if (hasDetectedTime) cal.timeInMillis else null)
-    }
-
     private data class OcrRow(
+        val text: String,
         val top: Int,
         val bottom: Int,
-        val left: Int,
-        val text: String
-    )
+        val left: Int
+    ) {
+        val height: Int get() = (bottom - top).coerceAtLeast(1)
+    }
+
+    fun parseVoiceInput(rawSpokenText: String): ImportedReminderCandidate {
+        val cleaned = rawSpokenText.trim()
+        if (cleaned.isEmpty()) {
+            return ImportedReminderCandidate(title = "")
+        }
+
+        val now = Calendar.getInstance()
+        var detectedTimeMillis: Long? = null
+        var titlePart = cleaned
+
+        val inDurationRegex = Regex(
+            """(?i)\b(?:in)\s+(\d+)\s+(minute|minutes|min|mins|hour|hours|hr|hrs)\b"""
+        )
+        val inMatch = inDurationRegex.find(cleaned)
+        if (inMatch != null) {
+            val amount = inMatch.groupValues[1].toIntOrNull() ?: 0
+            val unitStr = inMatch.groupValues[2].lowercase(Locale.getDefault())
+            val cal = Calendar.getInstance()
+            if (unitStr.startsWith("min")) {
+                cal.add(Calendar.MINUTE, amount)
+            } else {
+                cal.add(Calendar.HOUR_OF_DAY, amount)
+            }
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            detectedTimeMillis = cal.timeInMillis
+            titlePart = cleaned.removeRange(inMatch.range).trim()
+        }
+
+        val timeRegex = Regex(
+            """(?i)\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b"""
+        )
+        val timeMatch = timeRegex.find(titlePart)
+        var parsedHour: Int? = null
+        var parsedMinute = 0
+        if (timeMatch != null) {
+            var hour = timeMatch.groupValues[1].toIntOrNull() ?: 9
+            val min = timeMatch.groupValues[2].toIntOrNull() ?: 0
+            val amPm = timeMatch.groupValues[3].replace(".", "").lowercase(Locale.getDefault())
+            if (amPm == "pm" && hour in 1..11) hour += 12
+            if (amPm == "am" && hour == 12) hour = 0
+            parsedHour = hour
+            parsedMinute = min
+            titlePart = titlePart.removeRange(timeMatch.range).trim()
+        }
+
+        val dayRegex = Regex("""(?i)\b(today|tomorrow|tonight)\b""")
+        val dayMatch = dayRegex.find(titlePart)
+        var dayOffset: Int? = null
+        if (dayMatch != null) {
+            val word = dayMatch.groupValues[1].lowercase(Locale.getDefault())
+            dayOffset = if (word == "tomorrow") 1 else 0
+            if (word == "tonight" && parsedHour == null) {
+                parsedHour = 20
+                parsedMinute = 0
+            }
+            titlePart = titlePart.removeRange(dayMatch.range).trim()
+        }
+
+        if (detectedTimeMillis == null && (parsedHour != null || dayOffset != null)) {
+            val cal = Calendar.getInstance()
+            if (dayOffset != null) {
+                cal.add(Calendar.DAY_OF_YEAR, dayOffset)
+            }
+            cal.set(Calendar.HOUR_OF_DAY, parsedHour ?: 9)
+            cal.set(Calendar.MINUTE, parsedMinute)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            if (dayOffset == null && cal.timeInMillis <= now.timeInMillis) {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            detectedTimeMillis = cal.timeInMillis
+        }
+
+        val finalTitle = titlePart
+            .replace(Regex("""^(to|about|that)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(at|on|by)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+
+        return ImportedReminderCandidate(
+            title = finalTitle.ifBlank { cleaned },
+            triggerTimeMillis = detectedTimeMillis,
+            repeatRule = RepeatRule(unit = RepeatUnit.NONE)
+        )
+    }
 
     suspend fun extractRemindersFromScreenshots(
         context: Context,
-        uris: List<Uri>
-    ): List<ImportedReminderCandidate> {
+        imageUris: List<Uri>
+    ): List<ImportedReminderCandidate> = withContext(Dispatchers.IO) {
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        val candidates = mutableListOf<ImportedReminderCandidate>()
+        val results = mutableListOf<ImportedReminderCandidate>()
         val seenTitles = mutableSetOf<String>()
 
-        for (uri in uris) {
-            val rows = extractOrderedRowsFromImage(context, recognizer, uri)
-            if (rows.isEmpty()) continue
+        try {
+            for (uri in imageUris) {
+                val bitmap = decodeScaledBitmap(context, uri) ?: continue
+                val rawRows = runTiledOcr(recognizer, bitmap)
+                if (!bitmap.isRecycled) bitmap.recycle()
 
-            // Group rows into single reminder cards using vertical gap between lines.
-            // Inside one Samsung Reminder card, title -> date -> repeat are tightly spaced (~8-28px apart),
-            // whereas separate cards have a larger gap (>36px) or start with a checkbox/new title after date/repeat.
-            val cards = mutableListOf<MutableList<OcrRow>>()
-            var currentCard = mutableListOf<OcrRow>()
+                val mergedRows = mergeSameLineRows(rawRows)
+                val cards = groupRowsIntoCards(mergedRows)
 
-            for (row in rows) {
-                val cleaned = cleanOcrLine(row.text)
-                if (cleaned.isBlank() || isSectionOrNoise(cleaned)) {
-                    if (currentCard.isNotEmpty()) {
-                        cards.add(currentCard)
-                        currentCard = mutableListOf()
-                    }
-                    continue
-                }
-
-                if (currentCard.isEmpty()) {
-                    currentCard.add(row.copy(text = cleaned))
-                    continue
-                }
-
-                val prev = currentCard.last()
-                val verticalGap = row.top - prev.bottom
-                val lineHeight = (prev.bottom - prev.top).coerceAtLeast(24)
-
-                val prevIsMeta = isRepeatLine(prev.text) || isCategoryLine(prev.text)
-                val prevIsDate = parseDateLine(prev.text) != null
-                val currIsDate = parseDateLine(cleaned) != null
-                val currIsMeta = isRepeatLine(cleaned) || isCategoryLine(cleaned)
-
-                val startsNewCard = when {
-                    prevIsMeta && !isCategoryLine(cleaned) -> true
-                    prevIsDate && !currIsMeta -> true
-                    verticalGap > (lineHeight * 1.35).toInt() && !currIsDate && !currIsMeta -> true
-                    else -> false
-                }
-
-                if (startsNewCard) {
-                    cards.add(currentCard)
-                    currentCard = mutableListOf(row.copy(text = cleaned))
-                } else {
-                    currentCard.add(row.copy(text = cleaned))
-                }
-            }
-            if (currentCard.isNotEmpty()) {
-                cards.add(currentCard)
-            }
-
-            // Convert each grouped card into ONE single ImportedReminderCandidate
-            for (card in cards) {
-                val titleParts = mutableListOf<String>()
-                var detectedTime: Long? = null
-                var detectedRepeat = RepeatRule()
-
-                for (r in card) {
-                    val line = r.text
-                    if (isCategoryLine(line)) continue
-                    if (isRepeatLine(line)) {
-                        detectedRepeat = parseRepeatLine(line)
-                        continue
-                    }
-                    val parsedDate = parseDateLine(line)
-                    if (parsedDate != null) {
-                        if (detectedTime == null) {
-                            detectedTime = parsedDate
-                        }
-                        continue
-                    }
-                    titleParts.add(line)
-                }
-
-                val fullTitle = titleParts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
-                if (isValidReminderTitle(fullTitle)) {
-                    val key = fullTitle.lowercase(Locale.getDefault())
-                    if (seenTitles.add(key)) {
-                        candidates.add(
-                            ImportedReminderCandidate(
-                                title = fullTitle,
-                                triggerTimeMillis = detectedTime,
-                                repeatRule = detectedRepeat,
-                                isSelected = true
-                            )
-                        )
+                for (card in cards) {
+                    val candidate = parseCardRows(card) ?: continue
+                    val normKey = candidate.title.lowercase(Locale.getDefault())
+                    if (seenTitles.add(normKey)) {
+                        results.add(candidate)
                     }
                 }
             }
+        } finally {
+            recognizer.close()
         }
-        return candidates
+        results
     }
 
-    private suspend fun extractOrderedRowsFromImage(
-        context: Context,
-        recognizer: com.google.mlkit.vision.text.TextRecognizer,
-        uri: Uri
-    ): List<OcrRow> {
-        val fullBitmap = decodeFullBitmap(context, uri) ?: return emptyList()
-        val width = fullBitmap.width
-        val height = fullBitmap.height
-
-        val sliceHeight = (width * 2.2).toInt().coerceAtLeast(1200)
-        val overlap = 260
-        val rawRows = mutableListOf<OcrRow>()
-
-        if (height <= sliceHeight) {
-            processBitmap(recognizer, fullBitmap)?.let {
-                rawRows.addAll(extractRowsFromVisionText(it, 0))
-            }
-        } else {
-            var yOffset = 0
-            while (yOffset < height) {
-                val cropH = minOf(sliceHeight, height - yOffset)
-                val slice = Bitmap.createBitmap(fullBitmap, 0, yOffset, width, cropH)
-                processBitmap(recognizer, slice)?.let {
-                    rawRows.addAll(extractRowsFromVisionText(it, yOffset))
-                }
-                if (slice !== fullBitmap) slice.recycle()
-                if (yOffset + cropH >= height) break
-                yOffset += (sliceHeight - overlap)
-            }
-        }
-        fullBitmap.recycle()
-
-        val sorted = rawRows.sortedBy { it.top }
-        val deduped = mutableListOf<OcrRow>()
-        for (row in sorted) {
-            val norm = row.text.lowercase(Locale.getDefault()).trim()
-            val isDup = deduped.any { existing ->
-                abs(existing.top - row.top) < 28 &&
-                    (existing.text.lowercase(Locale.getDefault()).trim() == norm ||
-                        existing.text.lowercase(Locale.getDefault()).contains(norm) ||
-                        norm.contains(existing.text.lowercase(Locale.getDefault())))
-            }
-            if (!isDup) {
-                deduped.add(row)
-            }
-        }
-        return deduped
-    }
-
-    private fun extractRowsFromVisionText(visionText: Text, yOffset: Int): List<OcrRow> {
-        val allLines = visionText.textBlocks.flatMap { it.lines }.sortedBy { it.boundingBox?.top ?: 0 }
-        if (allLines.isEmpty()) return emptyList()
-
-        val rows = mutableListOf<OcrRow>()
-        var group = mutableListOf<Text.Line>()
-        var groupTop = (allLines.first().boundingBox?.top ?: 0) + yOffset
-
-        for (line in allLines) {
-            val box: Rect = line.boundingBox ?: continue
-            val top = box.top + yOffset
-            if (group.isNotEmpty() && abs(top - groupTop) <= 16) {
-                group.add(line)
-            } else {
-                if (group.isNotEmpty()) {
-                    rows.add(buildOcrRow(group, yOffset))
-                }
-                group = mutableListOf(line)
-                groupTop = top
-            }
-        }
-        if (group.isNotEmpty()) {
-            rows.add(buildOcrRow(group, yOffset))
-        }
-        return rows
-    }
-
-    private fun buildOcrRow(group: List<Text.Line>, yOffset: Int): OcrRow {
-        val ordered = group.sortedBy { it.boundingBox?.left ?: 0 }
-        val top = ordered.minOf { (it.boundingBox?.top ?: 0) + yOffset }
-        val bottom = ordered.maxOf { (it.boundingBox?.bottom ?: 0) + yOffset }
-        val left = ordered.minOf { it.boundingBox?.left ?: 0 }
-        val text = ordered.joinToString(" ") { it.text.trim() }
-        return OcrRow(top = top, bottom = bottom, left = left, text = text)
-    }
-
-    private fun decodeFullBitmap(context: Context, uri: Uri): Bitmap? {
+    private fun decodeScaledBitmap(context: Context, uri: Uri): Bitmap? {
         return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                val opts = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                BitmapFactory.decodeStream(stream, null, opts)
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            var sampleSize = 1
+            while (boundsOpts.outWidth / sampleSize > 1600) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
             }
         } catch (_: Exception) {
             null
         }
     }
 
-    private suspend fun processBitmap(
+    private fun runTiledOcr(
         recognizer: com.google.mlkit.vision.text.TextRecognizer,
         bitmap: Bitmap
-    ): Text? = suspendCoroutine { continuation ->
-        try {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            recognizer.process(image)
-                .addOnSuccessListener { continuation.resume(it) }
-                .addOnFailureListener { continuation.resume(null) }
-        } catch (_: Exception) {
-            continuation.resume(null)
+    ): List<OcrRow> {
+        val allRows = mutableListOf<OcrRow>()
+        val width = bitmap.width
+        val height = bitmap.height
+        val sliceHeight = 1600
+        val overlap = 220
+
+        var yOffset = 0
+        while (yOffset < height) {
+            val cropH = (sliceHeight).coerceAtMost(height - yOffset)
+            if (cropH <= 0) break
+            val slice = Bitmap.createBitmap(bitmap, 0, yOffset, width, cropH)
+            try {
+                val inputImage = InputImage.fromBitmap(slice, 0)
+                val visionText = Tasks.await(recognizer.process(inputImage))
+                for (block in visionText.textBlocks) {
+                    for (line in block.lines) {
+                        val box = line.boundingBox ?: continue
+                        val cleanText = line.text.trim()
+                        if (cleanText.isNotEmpty()) {
+                            allRows.add(
+                                OcrRow(
+                                    text = cleanText,
+                                    top = box.top + yOffset,
+                                    bottom = box.bottom + yOffset,
+                                    left = box.left
+                                )
+                            )
+                        }
+                    }
+                }
+            } finally {
+                if (!slice.isRecycled) slice.recycle()
+            }
+            if (yOffset + cropH >= height) break
+            yOffset += (sliceHeight - overlap)
         }
+
+        val sorted = allRows.sortedWith(compareBy({ it.top }, { it.left }))
+        val deduped = mutableListOf<OcrRow>()
+        for (row in sorted) {
+            val duplicate = deduped.any { existing ->
+                abs(existing.top - row.top) < 18 &&
+                    existing.text.equals(row.text, ignoreCase = true)
+            }
+            if (!duplicate) {
+                deduped.add(row)
+            }
+        }
+        return deduped
     }
 
-    private fun cleanOcrLine(raw: String): String {
-        return raw
-            .replace(Regex("^[○◯oO0•\\-*]+\\s+"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+    private fun mergeSameLineRows(rows: List<OcrRow>): List<OcrRow> {
+        if (rows.isEmpty()) return emptyList()
+        val merged = mutableListOf<OcrRow>()
+        var current = rows.first()
+        for (i in 1 until rows.size) {
+            val next = rows[i]
+            val sameVerticalBand = abs(next.top - current.top) <= (current.height * 0.45).toInt().coerceAtLeast(10)
+            if (sameVerticalBand) {
+                current = current.copy(
+                    text = "${current.text} ${next.text}".trim(),
+                    top = minOf(current.top, next.top),
+                    bottom = maxOf(current.bottom, next.bottom)
+                )
+            } else {
+                merged.add(current)
+                current = next
+            }
+        }
+        merged.add(current)
+        return merged
     }
 
-    private fun isSectionOrNoise(line: String): Boolean {
-        if (line.length < 2 || line.length > 140) return true
-        val lower = line.lowercase(Locale.getDefault()).trim()
+    private fun groupRowsIntoCards(rows: List<OcrRow>): List<List<OcrRow>> {
+        val filtered = rows.filter { !isUiNoiseLine(it.text) }
+        if (filtered.isEmpty()) return emptyList()
 
-        val noise = setOf(
-            "reminders", "my reminders", "today", "scheduled", "all", "completed",
-            "flagged", "search", "edit", "done", "cancel", "save", "add reminder",
-            "+ add reminder", "new reminder", "no reminders", "earlier", "upcoming",
-            "overdue", "past", "later", "someday", "voice note", "import shots"
+        val heights = filtered.map { it.height }.sorted()
+        val medianHeight = heights[heights.size / 2].coerceAtLeast(24)
+        val cardGapThreshold = (medianHeight * 1.15).toInt()
+
+        val groups = mutableListOf<MutableList<OcrRow>>()
+        var currentGroup = mutableListOf(filtered.first())
+
+        for (i in 1 until filtered.size) {
+            val prev = filtered[i - 1]
+            val curr = filtered[i]
+            val gap = curr.top - prev.bottom
+
+            val currIsDateOrMeta = parseDateTimeLine(curr.text) != null || isRepeatOrCategoryLine(curr.text)
+            val prevIsDateOrMeta = parseDateTimeLine(prev.text) != null || isRepeatOrCategoryLine(prev.text)
+
+            val startsNewCard = when {
+                gap > cardGapThreshold -> true
+                !currIsDateOrMeta && prevIsDateOrMeta -> true
+                else -> false
+            }
+
+            if (startsNewCard) {
+                groups.add(currentGroup)
+                currentGroup = mutableListOf(curr)
+            } else {
+                currentGroup.add(curr)
+            }
+        }
+        groups.add(currentGroup)
+        return groups
+    }
+
+    private fun parseCardRows(card: List<OcrRow>): ImportedReminderCandidate? {
+        val titleLines = mutableListOf<String>()
+        var triggerMillis: Long? = null
+        var repeatRule = RepeatRule(unit = RepeatUnit.NONE)
+
+        for (row in card) {
+            val text = cleanBulletPrefix(row.text)
+            if (text.isBlank() || isUiNoiseLine(text)) continue
+
+            val parsedDate = parseDateTimeLine(text)
+            if (parsedDate != null) {
+                if (triggerMillis == null) triggerMillis = parsedDate
+                continue
+            }
+
+            if (isRepeatOrCategoryLine(text)) {
+                val parsedRepeat = parseRepeatLine(text)
+                if (parsedRepeat != null) repeatRule = parsedRepeat
+                continue
+            }
+
+            if (triggerMillis == null && repeatRule.unit == RepeatUnit.NONE) {
+                titleLines.add(text)
+            }
+        }
+
+        val combinedTitle = titleLines.joinToString(" ").trim()
+        if (combinedTitle.length < 2) return null
+        if (parseDateTimeLine(combinedTitle) != null || isRepeatOrCategoryLine(combinedTitle)) return null
+
+        return ImportedReminderCandidate(
+            title = combinedTitle,
+            triggerTimeMillis = triggerMillis,
+            repeatRule = repeatRule,
+            isSelected = true
         )
-        if (lower in noise) return true
-        if (lower.contains("add reminder")) return true
-        if (MONTH_HEADER_REGEX.matches(lower)) return true
-        if (Regex("^\\d{1,2}:\\d{2}(\\s*[ap]\\.?m\\.?)?$").matches(lower)) return true
-        if (Regex("^\\d{1,3}%$").matches(lower)) return true
-        if (Regex("^[\\W\\d_]+$").matches(lower)) return true
+    }
+
+    private fun cleanBulletPrefix(raw: String): String {
+        return raw.replace(Regex("""^[○◯⚪⭕•\-*□☐✓✔]+\s*"""), "").trim()
+    }
+
+    private fun isUiNoiseLine(raw: String): Boolean {
+        val t = cleanBulletPrefix(raw)
+        if (t.length <= 1) return true
+        if (Regex("""^\d{1,2}:\d{2}(\s*[AP]M)?$""", RegexOption.IGNORE_CASE).matches(t)) return true
+        if (Regex("""^(all reminders|my reminders|today|scheduled|flagged|completed|upcoming|past|add reminder|\+\s*add reminder|search|edit|more options|reminders)$""", RegexOption.IGNORE_CASE).matches(t)) return true
+        if (Regex("""^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)(\s+\d{4})?$""", RegexOption.IGNORE_CASE).matches(t)) return true
+        if (Regex("""^\d{1,3}%$""").matches(t)) return true
         return false
     }
 
-    private fun isRepeatLine(line: String): Boolean {
-        val lower = line.lowercase(Locale.getDefault()).trim()
-        return lower.startsWith("every ") ||
-            lower.startsWith("repeats ") ||
-            lower.contains("every year") ||
-            lower.contains("every month") ||
-            lower.contains("every week") ||
-            lower.contains("every day")
+    private fun isRepeatOrCategoryLine(raw: String): Boolean {
+        val t = cleanBulletPrefix(raw)
+        if (t.startsWith("Every ", ignoreCase = true)) return true
+        if (t.startsWith("Repeats ", ignoreCase = true)) return true
+        if (t.equals("My reminders", ignoreCase = true)) return true
+        if (t.equals("Personal", ignoreCase = true)) return true
+        if (t.equals("Work", ignoreCase = true)) return true
+        if (t.equals("Shopping", ignoreCase = true)) return true
+        return false
     }
 
-    private fun isCategoryLine(line: String): Boolean {
-        val lower = line.lowercase(Locale.getDefault()).trim()
-        return lower == "my reminders" ||
-            lower.endsWith("my reminders") ||
-            lower == "family" ||
-            lower == "tasks" ||
-            lower == "doctors appointment"
-    }
-
-    private fun parseRepeatLine(line: String): RepeatRule {
-        val lower = line.lowercase(Locale.getDefault())
-        return when {
-            lower.contains("year") -> RepeatRule(unit = RepeatUnit.YEAR, interval = 1)
-            lower.contains("month") -> RepeatRule(unit = RepeatUnit.MONTH, interval = 1)
-            lower.contains("week") -> RepeatRule(unit = RepeatUnit.WEEK, interval = 1)
-            lower.contains("day") -> RepeatRule(unit = RepeatUnit.DAY, interval = 1)
-            else -> RepeatRule()
+    private fun parseRepeatLine(raw: String): RepeatRule? {
+        val t = cleanBulletPrefix(raw).lowercase(Locale.getDefault())
+        if (!t.startsWith("every")) return null
+        val intervalMatch = Regex("""every\s+(\d+)""").find(t)
+        val interval = intervalMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val unit = when {
+            t.contains("year") -> RepeatUnit.YEAR
+            t.contains("month") -> RepeatUnit.MONTH
+            t.contains("week") -> RepeatUnit.WEEK
+            t.contains("day") -> RepeatUnit.DAY
+            t.contains("hour") -> RepeatUnit.HOUR
+            else -> RepeatUnit.NONE
+        }
+        return if (unit == RepeatUnit.NONE) {
+            RepeatRule(unit = RepeatUnit.NONE)
+        } else {
+            RepeatRule(interval = interval, unit = unit)
         }
     }
 
-    private fun isValidReminderTitle(title: String): Boolean {
-        if (title.length < 2) return false
-        if (parseDateLine(title) != null) return false
-        if (isSectionOrNoise(title) || isRepeatLine(title) || isCategoryLine(title)) return false
-        return true
-    }
+    private fun parseDateTimeLine(raw: String): Long? {
+        val t = cleanBulletPrefix(raw)
+            .replace("•", ",")
+            .replace("·", ",")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
 
-    private fun parseDateLine(line: String): Long? {
-        val lower = line.lowercase(Locale.getDefault()).trim()
-
-        val hasTime = Regex("\\d{1,2}:\\d{2}\\s*[ap]\\.?m\\.?").containsMatchIn(lower)
-        val startsWithDayOrMonth = DAY_PREFIX_REGEX.containsMatchIn(lower) || DATE_LINE_REGEX.matches(lower)
-        if (!hasTime && !startsWithDayOrMonth) return null
-
-        val timeRegex = Regex("(\\d{1,2}):(\\d{2})\\s*(a\\.?m\\.?|p\\.?m\\.?)")
-        val timeMatch = timeRegex.find(lower)
-        var hour = 9
-        var minute = 0
-        if (timeMatch != null) {
-            hour = timeMatch.groupValues[1].toIntOrNull() ?: 9
-            minute = timeMatch.groupValues[2].toIntOrNull() ?: 0
-            val ampm = timeMatch.groupValues[3].replace(".", "")
-            if (ampm == "pm" && hour in 1..11) hour += 12
-            if (ampm == "am" && hour == 12) hour = 0
-        }
-
-        val now = Calendar.getInstance()
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
-            set(Calendar.MINUTE, minute.coerceIn(0, 59))
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-
-        if (lower.startsWith("tomorrow")) {
-            cal.add(Calendar.DAY_OF_YEAR, 1)
-            return cal.timeInMillis
-        }
-
-        if (lower.startsWith("today")) {
-            return cal.timeInMillis
-        }
-
-        val dateRegex = Regex("(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*,?\\s+)?([a-z]{3,9})\\.?\\s+(\\d{1,2})(?:,?\\s+(\\d{4}))?")
-        val dateMatch = dateRegex.find(lower)
-        if (dateMatch != null) {
-            val monthStr = dateMatch.groupValues[1]
-            val month = MONTH_MAP[monthStr] ?: return null
-            val day = dateMatch.groupValues[2].toIntOrNull() ?: return null
-            val explicitYear = dateMatch.groupValues[3].toIntOrNull()
-
-            cal.set(Calendar.MONTH, month)
-            cal.set(Calendar.DAY_OF_MONTH, day.coerceIn(1, 31))
-            if (explicitYear != null) {
-                cal.set(Calendar.YEAR, explicitYear)
+        val relRegex = Regex("""(?i)^(today|tomorrow|yesterday)(?:,?\s+(\d{1,2}):(\d{2})\s*(AM|PM))?$""")
+        val relMatch = relRegex.find(t)
+        if (relMatch != null) {
+            val dayWord = relMatch.groupValues[1].lowercase(Locale.getDefault())
+            val cal = Calendar.getInstance()
+            when (dayWord) {
+                "tomorrow" -> cal.add(Calendar.DAY_OF_YEAR, 1)
+                "yesterday" -> cal.add(Calendar.DAY_OF_YEAR, -1)
+            }
+            val hourStr = relMatch.groupValues[2]
+            if (hourStr.isNotEmpty()) {
+                var hour = hourStr.toIntOrNull() ?: 9
+                val min = relMatch.groupValues[3].toIntOrNull() ?: 0
+                val amPm = relMatch.groupValues[4].uppercase(Locale.getDefault())
+                if (amPm == "PM" && hour in 1..11) hour += 12
+                if (amPm == "AM" && hour == 12) hour = 0
+                cal.set(Calendar.HOUR_OF_DAY, hour)
+                cal.set(Calendar.MINUTE, min)
             } else {
-                cal.set(Calendar.YEAR, now.get(Calendar.YEAR))
-                if (cal.timeInMillis < now.timeInMillis - 24 * 60 * 60 * 1000L) {
-                    cal.add(Calendar.YEAR, 1)
-                }
+                cal.set(Calendar.HOUR_OF_DAY, 9)
+                cal.set(Calendar.MINUTE, 0)
             }
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
             return cal.timeInMillis
         }
 
-        if (timeMatch != null && lower.length <= 16) {
-            if (cal.timeInMillis <= now.timeInMillis) {
-                cal.add(Calendar.DAY_OF_YEAR, 1)
+        val withoutDow = t.replace(
+            Regex("""^(Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+""", RegexOption.IGNORE_CASE),
+            ""
+        ).trim()
+
+        val patternsWithYear = listOf(
+            "MMM d, yyyy, h:mm a",
+            "MMM d, yyyy h:mm a",
+            "MMMM d, yyyy, h:mm a",
+            "MMMM d, yyyy h:mm a",
+            "MMM d, yyyy",
+            "MMMM d, yyyy",
+            "M/d/yyyy, h:mm a",
+            "M/d/yyyy h:mm a",
+            "M/d/yyyy"
+        )
+        for (pattern in patternsWithYear) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                val date = sdf.parse(withoutDow) ?: continue
+                val cal = Calendar.getInstance().apply { time = date }
+                if (!pattern.contains("h:mm")) {
+                    cal.set(Calendar.HOUR_OF_DAY, 9)
+                    cal.set(Calendar.MINUTE, 0)
+                }
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                return cal.timeInMillis
+            } catch (_: Exception) {
             }
-            return cal.timeInMillis
+        }
+
+        val patternsWithoutYear = listOf(
+            "MMM d, h:mm a",
+            "MMM d h:mm a",
+            "MMMM d, h:mm a",
+            "MMMM d h:mm a",
+            "MMM d",
+            "MMMM d"
+        )
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        for (pattern in patternsWithoutYear) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                val date = sdf.parse(withoutDow) ?: continue
+                val parsedCal = Calendar.getInstance().apply { time = date }
+                val resultCal = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, currentYear)
+                    set(Calendar.MONTH, parsedCal.get(Calendar.MONTH))
+                    set(Calendar.DAY_OF_MONTH, parsedCal.get(Calendar.DAY_OF_MONTH))
+                    if (pattern.contains("h:mm")) {
+                        set(Calendar.HOUR_OF_DAY, parsedCal.get(Calendar.HOUR_OF_DAY))
+                        set(Calendar.MINUTE, parsedCal.get(Calendar.MINUTE))
+                    } else {
+                        set(Calendar.HOUR_OF_DAY, 9)
+                        set(Calendar.MINUTE, 0)
+                    }
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return resultCal.timeInMillis
+            } catch (_: Exception) {
+            }
         }
 
         return null
