@@ -34,6 +34,7 @@ data class ReminderEntity(
     val categoryId: Long = 1L,
     val isStarred: Boolean = false,
     val isCompleted: Boolean = false,
+    val createdAtMillis: Long = System.currentTimeMillis(),
     val lastModifiedMillis: Long = System.currentTimeMillis()
 )
 
@@ -46,7 +47,13 @@ data class ChecklistItem(
 enum class AlertStrength(val label: String, val description: String) {
     LIGHT("Light", "Notification and short sound"),
     MEDIUM("Medium", "Full-screen alert and short sound"),
-    STRONG("Strong", "Full-screen alert and long sound")
+    STRONG("Strong", "Full-screen alert and long sound");
+
+    companion object {
+        fun fromName(name: String?): AlertStrength {
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: MEDIUM
+        }
+    }
 }
 
 enum class RepeatUnit(val label: String, val plural: String) {

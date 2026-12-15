@@ -13,7 +13,6 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -21,7 +20,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -140,7 +138,6 @@ object AlarmScheduler {
         )
 
         val actualTrigger = if (triggerTime < System.currentTimeMillis()) {
-            // If set slightly in the past while editing, don't immediately re-fire unless within 5s
             return
         } else {
             triggerTime
@@ -281,10 +278,8 @@ class AlarmReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                // Trigger notification / full-screen alert
                 showNotification(context, reminder)
 
-                // Schedule next occurrence if repeating
                 val converters = Converters()
                 val rule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
                 val currentTrigger = reminder.triggerTimeMillis ?: System.currentTimeMillis()
@@ -307,8 +302,9 @@ class AlarmReceiver : BroadcastReceiver() {
 
     private fun showNotification(context: Context, reminder: ReminderEntity) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val strength = AlertStrength.fromName(reminder.alertStrength)
 
-        val channelId = when (reminder.alertStrength) {
+        val channelId = when (strength) {
             AlertStrength.LIGHT -> AlarmScheduler.CHANNEL_LIGHT
             AlertStrength.MEDIUM -> AlarmScheduler.CHANNEL_MEDIUM
             AlertStrength.STRONG -> AlarmScheduler.CHANNEL_STRONG
@@ -357,7 +353,7 @@ class AlarmReceiver : BroadcastReceiver() {
             .setContentText(timeText)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(
-                if (reminder.alertStrength == AlertStrength.STRONG) NotificationCompat.CATEGORY_ALARM
+                if (strength == AlertStrength.STRONG) NotificationCompat.CATEGORY_ALARM
                 else NotificationCompat.CATEGORY_REMINDER
             )
             .setContentIntent(openPending)
@@ -365,13 +361,13 @@ class AlarmReceiver : BroadcastReceiver() {
             .addAction(0, "Snooze 10m", snoozePending)
             .addAction(0, "Dismiss", dismissPending)
 
-        if (reminder.alertStrength == AlertStrength.MEDIUM || reminder.alertStrength == AlertStrength.STRONG) {
+        if (strength == AlertStrength.MEDIUM || strength == AlertStrength.STRONG) {
             val fullScreenIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION
                 putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
                 putExtra("title", reminder.title)
                 putExtra("timeText", timeText)
-                putExtra("isStrong", reminder.alertStrength == AlertStrength.STRONG)
+                putExtra("isStrong", strength == AlertStrength.STRONG)
             }
             val fullScreenPending = PendingIntent.getActivity(
                 context,
