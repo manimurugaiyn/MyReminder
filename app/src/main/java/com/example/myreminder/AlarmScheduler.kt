@@ -13,8 +13,11 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -61,14 +64,139 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+enum class VibrationPatternOption(val label: String, val pattern: LongArray) {
+    STANDARD("Standard Pulse", longArrayOf(0, 600, 400, 600, 400)),
+    HEARTBEAT("Heartbeat", longArrayOf(0, 200, 150, 200, 700)),
+    LONG_URGENT("Long Urgent", longArrayOf(0, 1200, 400, 1200, 400)),
+    RAPID("Rapid Buzz", longArrayOf(0, 250, 150, 250, 150, 250, 500)),
+    NONE("No Vibration", longArrayOf());
+
+    companion object {
+        fun fromName(name: String?): VibrationPatternOption {
+            return entries.firstOrNull { it.name == name } ?: STANDARD
+        }
+    }
+}
+
+object AlertPreferences {
+    private const val PREFS_NAME = "myreminder_alert_prefs"
+    private const val KEY_RINGTONE_URI = "ringtone_uri"
+    private const val KEY_VIBRATION_PATTERN = "vibration_pattern"
+    private const val KEY_WATCH_CONTINUOUS_REPEAT = "watch_continuous_repeat"
+
+    fun getRingtoneUri(context: Context): Uri? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_RINGTONE_URI, null)
+        return when {
+            saved == "" -> null // Explicitly silent
+            !saved.isNullOrBlank() -> Uri.parse(saved)
+            else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        }
+    }
+
+    fun getRingtoneTitle(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_RINGTONE_URI, null)
+        if (saved == "") return "Silent (None)"
+        val uri = getRingtoneUri(context) ?: return "Default Alarm"
+        return try {
+            val ringtone = RingtoneManager.getRingtone(context, uri)
+            val title = ringtone?.getTitle(context)
+            if (!title.isNullOrBlank()) title else "Default Alarm"
+        } catch (_: Exception) {
+            "Default Alarm"
+        }
+    }
+
+    fun setRingtoneUri(context: Context, uri: Uri?) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_RINGTONE_URI, uri?.toString() ?: "").apply()
+    }
+
+    fun getVibrationPattern(context: Context): VibrationPatternOption {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return VibrationPatternOption.fromName(prefs.getString(KEY_VIBRATION_PATTERN, null))
+    }
+
+    fun setVibrationPattern(context: Context, option: VibrationPatternOption) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_VIBRATION_PATTERN, option.name).apply()
+    }
+
+    fun isWatchContinuousRepeatEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_WATCH_CONTINUOUS_REPEAT, true)
+    }
+
+    fun setWatchContinuousRepeatEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_WATCH_CONTINUOUS_REPEAT, enabled).apply()
+    }
+}
+
 object AlarmScheduler {
-    const val CHANNEL_LIGHT = "reminder_light_v6"
-    const val CHANNEL_MEDIUM = "reminder_medium_v6"
-    const val CHANNEL_STRONG = "reminder_strong_v6"
+    const val CHANNEL_LIGHT = "reminder_light_v7"
+    const val CHANNEL_MEDIUM = "reminder_medium_v7"
+    const val CHANNEL_STRONG = "reminder_strong_v7"
 
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
     const val ACTION_DISMISS = "com.example.myreminder.ACTION_DISMISS"
     const val ACTION_SNOOZE = "com.example.myreminder.ACTION_SNOOZE"
+
+    // Galaxy Watch 9 mirrors each distinct notification post as a fresh vibration pulse.
+    // Re-posting Strong notifications every 8 seconds while active causes Watch 9 to buzz continuously
+    // until Dismiss or Snooze is tapped on either the watch or the phone.
+    private val watchHandler = Handler(Looper.getMainLooper())
+    private var activeWatchRepeatId: Long = -1L
+    private var watchRepeatRunnable: Runnable? = null
+
+    fun startWatchPulseLoop(
+        context: Context,
+        reminder: ReminderEntity,
+        strength: AlertStrength
+    ) {
+        stopWatchPulseLoop()
+        if (strength != AlertStrength.STRONG) return
+        if (!AlertPreferences.isWatchContinuousRepeatEnabled(context)) return
+
+        val appContext = context.applicationContext
+        activeWatchRepeatId = reminder.id
+        var pulseCount = 0
+
+        val runnable = object : Runnable {
+            override fun run() {
+                if (activeWatchRepeatId != reminder.id) return
+                if (isDoNotDisturbActive(appContext)) {
+                    stopWatchPulseLoop()
+                    return
+                }
+                pulseCount++
+                // Cap at 40 pulses (~5 minutes) to prevent runaway battery drain if unattended
+                if (pulseCount <= 40) {
+                    AlarmReceiver.postReminderNotification(
+                        context = appContext,
+                        reminder = reminder,
+                        strength = strength,
+                        dndActive = false,
+                        isWatchRepulse = true
+                    )
+                    watchHandler.postDelayed(this, 8_000L)
+                } else {
+                    stopWatchPulseLoop()
+                }
+            }
+        }
+        watchRepeatRunnable = runnable
+        watchHandler.postDelayed(runnable, 8_000L)
+    }
+
+    fun stopWatchPulseLoop() {
+        watchRepeatRunnable?.let { watchHandler.removeCallbacks(it) }
+        watchRepeatRunnable = null
+        activeWatchRepeatId = -1L
+    }
 
     fun isDoNotDisturbActive(context: Context): Boolean {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -82,7 +210,8 @@ object AlarmScheduler {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
             val notifSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: notifSound
+            val chosenRingtone = AlertPreferences.getRingtoneUri(context) ?: notifSound
+            val vibOption = AlertPreferences.getVibrationPattern(context)
 
             val notifAudio = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
@@ -96,7 +225,8 @@ object AlarmScheduler {
             ).apply {
                 description = "Standard reminder notification"
                 setSound(notifSound, notifAudio)
-                enableVibration(true)
+                enableVibration(vibOption != VibrationPatternOption.NONE)
+                if (vibOption.pattern.isNotEmpty()) vibrationPattern = vibOption.pattern
                 setBypassDnd(false)
             }
 
@@ -106,8 +236,9 @@ object AlarmScheduler {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Full-screen reminder with sound"
-                setSound(notifSound, notifAudio)
-                enableVibration(true)
+                setSound(chosenRingtone, notifAudio)
+                enableVibration(vibOption != VibrationPatternOption.NONE)
+                if (vibOption.pattern.isNotEmpty()) vibrationPattern = vibOption.pattern
                 setBypassDnd(false)
             }
 
@@ -117,9 +248,9 @@ object AlarmScheduler {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Continuous reminder for phone and Galaxy Watch (respects DND)"
-                setSound(alarmSound, notifAudio)
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 800, 400, 800, 400, 800)
+                setSound(chosenRingtone, notifAudio)
+                enableVibration(vibOption != VibrationPatternOption.NONE)
+                if (vibOption.pattern.isNotEmpty()) vibrationPattern = vibOption.pattern
                 setBypassDnd(false)
             }
 
@@ -169,6 +300,7 @@ object AlarmScheduler {
     }
 
     fun cancelReminder(context: Context, reminderId: Long) {
+        stopWatchPulseLoop()
         FullScreenAlertActivity.stopAlertEffects(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, AlarmReceiver::class.java)
@@ -262,12 +394,14 @@ class AlarmReceiver : BroadcastReceiver() {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
                 if (action == AlarmScheduler.ACTION_DISMISS) {
+                    AlarmScheduler.stopWatchPulseLoop()
                     nm.cancel(reminderId.toInt())
                     FullScreenAlertActivity.stopAlertEffects(context)
                     return@launch
                 }
 
                 if (action == AlarmScheduler.ACTION_SNOOZE) {
+                    AlarmScheduler.stopWatchPulseLoop()
                     nm.cancel(reminderId.toInt())
                     FullScreenAlertActivity.stopAlertEffects(context)
                     val snoozedTime = System.currentTimeMillis() + 10 * 60 * 1000L
@@ -280,12 +414,15 @@ class AlarmReceiver : BroadcastReceiver() {
                 val strength = AlertStrength.fromName(reminder.alertStrength)
                 val dndActive = AlarmScheduler.isDoNotDisturbActive(context)
 
-                // Respect Do Not Disturb: never play audible ringtone/vibration when DND is active
                 if (strength == AlertStrength.STRONG && !dndActive) {
                     FullScreenAlertActivity.startAlertEffects(context.applicationContext)
                 }
 
-                showNotification(context, reminder, strength, dndActive)
+                postReminderNotification(context, reminder, strength, dndActive, isWatchRepulse = false)
+
+                if (strength == AlertStrength.STRONG && !dndActive) {
+                    AlarmScheduler.startWatchPulseLoop(context.applicationContext, reminder, strength)
+                }
 
                 val converters = Converters()
                 val rule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
@@ -307,102 +444,117 @@ class AlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun showNotification(
-        context: Context,
-        reminder: ReminderEntity,
-        strength: AlertStrength,
-        dndActive: Boolean
-    ) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    companion object {
+        fun postReminderNotification(
+            context: Context,
+            reminder: ReminderEntity,
+            strength: AlertStrength,
+            dndActive: Boolean,
+            isWatchRepulse: Boolean
+        ) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val channelId = when (strength) {
-            AlertStrength.LIGHT -> AlarmScheduler.CHANNEL_LIGHT
-            AlertStrength.MEDIUM -> AlarmScheduler.CHANNEL_MEDIUM
-            AlertStrength.STRONG -> AlarmScheduler.CHANNEL_STRONG
-        }
-
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
-        }
-        val openPending = PendingIntent.getActivity(
-            context,
-            reminder.id.toInt(),
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val dismissIntent = Intent(context, AlarmReceiver::class.java).apply {
-            action = AlarmScheduler.ACTION_DISMISS
-            putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
-        }
-        val dismissPending = PendingIntent.getBroadcast(
-            context,
-            (reminder.id + 10000).toInt(),
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val snoozeIntent = Intent(context, AlarmReceiver::class.java).apply {
-            action = AlarmScheduler.ACTION_SNOOZE
-            putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
-        }
-        val snoozePending = PendingIntent.getBroadcast(
-            context,
-            (reminder.id + 20000).toInt(),
-            snoozeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val timeText = reminder.triggerTimeMillis?.let {
-            SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault()).format(Date(it))
-        } ?: "Reminder"
-
-        val titleText = reminder.title.ifBlank { "Reminder" }
-
-        val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle(titleText)
-            .setContentText(timeText)
-            .setPriority(if (dndActive) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOnlyAlertOnce(false)
-            .setContentIntent(openPending)
-            .setAutoCancel(true)
-            .addAction(0, "Snooze 10m", snoozePending)
-            .addAction(0, "Dismiss", dismissPending)
-
-        if (dndActive) {
-            builder.setSilent(true)
-        } else {
-            builder.setDefaults(NotificationCompat.DEFAULT_ALL)
-        }
-
-        // Only launch full-screen wake UI if DND is OFF
-        if (!dndActive && (strength == AlertStrength.MEDIUM || strength == AlertStrength.STRONG)) {
-            val fullScreenIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION
-                putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
-                putExtra("title", reminder.title)
-                putExtra("timeText", timeText)
-                putExtra("isStrong", strength == AlertStrength.STRONG)
+            val channelId = when (strength) {
+                AlertStrength.LIGHT -> AlarmScheduler.CHANNEL_LIGHT
+                AlertStrength.MEDIUM -> AlarmScheduler.CHANNEL_MEDIUM
+                AlertStrength.STRONG -> AlarmScheduler.CHANNEL_STRONG
             }
-            val fullScreenPending = PendingIntent.getActivity(
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
+            }
+            val openPending = PendingIntent.getActivity(
                 context,
-                (reminder.id + 30000).toInt(),
-                fullScreenIntent,
+                reminder.id.toInt(),
+                openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.setFullScreenIntent(fullScreenPending, true)
-        }
 
-        val notification = builder.build()
-        if (!dndActive && strength == AlertStrength.STRONG) {
-            notification.flags = notification.flags or Notification.FLAG_INSISTENT
-        }
+            val dismissIntent = Intent(context, AlarmReceiver::class.java).apply {
+                action = AlarmScheduler.ACTION_DISMISS
+                putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
+            }
+            val dismissPending = PendingIntent.getBroadcast(
+                context,
+                (reminder.id + 10000).toInt(),
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
 
-        nm.notify(reminder.id.toInt(), notification)
+            val snoozeIntent = Intent(context, AlarmReceiver::class.java).apply {
+                action = AlarmScheduler.ACTION_SNOOZE
+                putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
+            }
+            val snoozePending = PendingIntent.getBroadcast(
+                context,
+                (reminder.id + 20000).toInt(),
+                snoozeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val timeText = reminder.triggerTimeMillis?.let {
+                SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault()).format(Date(it))
+            } ?: "Reminder"
+
+            val titleText = reminder.title.ifBlank { "Reminder" }
+
+            // Cancel previous instance on re-pulse so Galaxy Watch 9 registers a brand-new alert
+            if (isWatchRepulse) {
+                nm.cancel(reminder.id.toInt())
+            }
+
+            val builder = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle(titleText)
+                .setContentText(timeText)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .setPriority(if (dndActive) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOnlyAlertOnce(false)
+                .setContentIntent(openPending)
+                .setAutoCancel(true)
+                .setDeleteIntent(dismissPending)
+                .addAction(0, "Snooze 10m", snoozePending)
+                .addAction(0, "Dismiss", dismissPending)
+
+            if (dndActive) {
+                builder.setSilent(true)
+            } else {
+                val chosenSound = AlertPreferences.getRingtoneUri(context)
+                val vibOption = AlertPreferences.getVibrationPattern(context)
+                builder.setSound(chosenSound)
+                if (vibOption != VibrationPatternOption.NONE && vibOption.pattern.isNotEmpty()) {
+                    builder.setVibrate(vibOption.pattern)
+                }
+            }
+
+            if (!dndActive && !isWatchRepulse && (strength == AlertStrength.MEDIUM || strength == AlertStrength.STRONG)) {
+                val fullScreenIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION
+                    putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminder.id)
+                    putExtra("title", reminder.title)
+                    putExtra("timeText", timeText)
+                    putExtra("isStrong", strength == AlertStrength.STRONG)
+                }
+                val fullScreenPending = PendingIntent.getActivity(
+                    context,
+                    (reminder.id + 30000).toInt(),
+                    fullScreenIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setFullScreenIntent(fullScreenPending, true)
+            }
+
+            val notification = builder.build()
+            if (!dndActive && strength == AlertStrength.STRONG) {
+                notification.flags = notification.flags or Notification.FLAG_INSISTENT
+            }
+
+            nm.notify(reminder.id.toInt(), notification)
+        }
     }
 }
 
@@ -432,13 +584,13 @@ class FullScreenAlertActivity : ComponentActivity() {
 
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val ringerMode = am.ringerMode
+            val chosenUri = AlertPreferences.getRingtoneUri(context)
+            val vibOption = AlertPreferences.getVibrationPattern(context)
 
-            if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+            if (ringerMode == AudioManager.RINGER_MODE_NORMAL && chosenUri != null) {
                 try {
                     if (activeRingtone?.isPlaying != true) {
-                        val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                        activeRingtone = RingtoneManager.getRingtone(context, alarmUri)?.apply {
+                        activeRingtone = RingtoneManager.getRingtone(context, chosenUri)?.apply {
                             audioAttributes = AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -453,9 +605,12 @@ class FullScreenAlertActivity : ComponentActivity() {
                 }
             }
 
-            if (ringerMode != AudioManager.RINGER_MODE_SILENT) {
+            if (ringerMode != AudioManager.RINGER_MODE_SILENT &&
+                vibOption != VibrationPatternOption.NONE &&
+                vibOption.pattern.isNotEmpty()
+            ) {
                 try {
-                    val pattern = longArrayOf(0, 800, 400, 800, 400)
+                    val pattern = vibOption.pattern
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
                         vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(pattern, 0))
@@ -535,6 +690,7 @@ class FullScreenAlertActivity : ComponentActivity() {
                     timeText = timeText,
                     isStrong = isStrong,
                     onSnooze = {
+                        AlarmScheduler.stopWatchPulseLoop()
                         stopAlertEffects(applicationContext)
                         val snoozeIntent = Intent(this, AlarmReceiver::class.java).apply {
                             action = AlarmScheduler.ACTION_SNOOZE
@@ -544,6 +700,7 @@ class FullScreenAlertActivity : ComponentActivity() {
                         finish()
                     },
                     onDismiss = {
+                        AlarmScheduler.stopWatchPulseLoop()
                         stopAlertEffects(applicationContext)
                         val dismissIntent = Intent(this, AlarmReceiver::class.java).apply {
                             action = AlarmScheduler.ACTION_DISMISS

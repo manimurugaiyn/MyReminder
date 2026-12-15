@@ -4,9 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -18,6 +21,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -127,6 +138,44 @@ fun MyReminderApp() {
     var showImportDialog by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
     var showClearAllDialog by remember { mutableStateOf(false) }
+
+    // Ringtone & Vibration settings state
+    var showSoundSettingsDialog by remember { mutableStateOf(false) }
+    var selectedRingtoneTitle by remember { mutableStateOf(AlertPreferences.getRingtoneTitle(context)) }
+    var selectedVibration by remember { mutableStateOf(AlertPreferences.getVibrationPattern(context)) }
+    var watchContinuousRepeat by remember { mutableStateOf(AlertPreferences.isWatchContinuousRepeatEnabled(context)) }
+
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            @Suppress("DEPRECATION")
+            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            AlertPreferences.setRingtoneUri(context, pickedUri)
+            selectedRingtoneTitle = AlertPreferences.getRingtoneTitle(context)
+            AlarmScheduler.createNotificationChannels(context)
+        }
+    }
+
+    fun openSystemRingtonePicker() {
+        val currentUri = AlertPreferences.getRingtoneUri(context)
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Select Reminder Ringtone")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, currentUri)
+        }
+        try {
+            ringtonePickerLauncher.launch(intent)
+        } catch (_: Exception) {
+            Toast.makeText(context, "Unable to open ringtone picker", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     fun openNewReminder(
         initialTitle: String = "",
@@ -339,6 +388,146 @@ fun MyReminderApp() {
                 }
             }
         }
+    }
+
+    if (showSoundSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                FullScreenAlertActivity.stopAlertEffects(context.applicationContext)
+                showSoundSettingsDialog = false
+            },
+            title = { Text("Ringtone & Vibration", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Ringtone selector row
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = BgGray,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openSystemRingtonePicker() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = AccentBlue)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Ringtone", fontSize = 13.sp, color = TextSecondary)
+                                Text(
+                                    text = selectedRingtoneTitle,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text("Change", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        }
+                    }
+
+                    // Vibration pattern options
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Vibration, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Vibration Pattern", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        VibrationPatternOption.entries.forEach { option ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedVibration = option
+                                        AlertPreferences.setVibrationPattern(context, option)
+                                        AlarmScheduler.createNotificationChannels(context)
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = selectedVibration == option,
+                                    onClick = {
+                                        selectedVibration = option
+                                        AlertPreferences.setVibrationPattern(context, option)
+                                        AlarmScheduler.createNotificationChannels(context)
+                                    }
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(option.label, fontSize = 15.sp, color = TextPrimary)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = DividerGray)
+
+                    // Galaxy Watch continuous pulse toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !watchContinuousRepeat
+                                watchContinuousRepeat = next
+                                AlertPreferences.setWatchContinuousRepeatEnabled(context, next)
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Watch, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Watch Continuous Pulse", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text(
+                                "Re-alerts Galaxy Watch every 8s until dismissed or snoozed",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = watchContinuousRepeat,
+                            onCheckedChange = { checked ->
+                                watchContinuousRepeat = checked
+                                AlertPreferences.setWatchContinuousRepeatEnabled(context, checked)
+                            }
+                        )
+                    }
+
+                    // Preview / Test button
+                    OutlinedButton(
+                        onClick = {
+                            FullScreenAlertActivity.stopAlertEffects(context.applicationContext)
+                            FullScreenAlertActivity.startAlertEffects(context.applicationContext)
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                FullScreenAlertActivity.stopAlertEffects(context.applicationContext)
+                            }, 3_000L)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test Ringtone & Vibration (3s)", fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        FullScreenAlertActivity.stopAlertEffects(context.applicationContext)
+                        showSoundSettingsDialog = false
+                    }
+                ) {
+                    Text("Done", fontWeight = FontWeight.Bold, color = AccentBlue)
+                }
+            }
+        )
     }
 
     if (showClearAllDialog) {
@@ -556,6 +745,12 @@ fun MyReminderApp() {
                 onImportScreenshotsClick = { screenshotPickerLauncher.launch("image/*") },
                 onExportBackupClick = { exportBackupLauncher.launch("myreminder_backup.json") },
                 onRestoreBackupClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                onSoundVibrationSettingsClick = {
+                    selectedRingtoneTitle = AlertPreferences.getRingtoneTitle(context)
+                    selectedVibration = AlertPreferences.getVibrationPattern(context)
+                    watchContinuousRepeat = AlertPreferences.isWatchContinuousRepeatEnabled(context)
+                    showSoundSettingsDialog = true
+                },
                 onClearAllClick = { showClearAllDialog = true }
             )
         }

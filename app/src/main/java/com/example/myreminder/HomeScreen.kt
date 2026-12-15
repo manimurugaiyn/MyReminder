@@ -52,6 +52,7 @@ fun HomeScreen(
     onImportScreenshotsClick: () -> Unit = {},
     onExportBackupClick: () -> Unit = {},
     onRestoreBackupClick: () -> Unit = {},
+    onSoundVibrationSettingsClick: () -> Unit = {},
     onClearAllClick: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -170,6 +171,17 @@ fun HomeScreen(
                                 onDismissRequest = { showOptionsMenu = false },
                                 containerColor = CardWhite
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Ringtone & vibration") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onSoundVibrationSettingsClick()
+                                    }
+                                )
+                                HorizontalDivider(color = DividerGray)
                                 DropdownMenuItem(
                                     text = {
                                         Text(if (isImporting) "Scanning screenshots..." else "Import from screenshots")
