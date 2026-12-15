@@ -2,6 +2,7 @@ package com.example.myreminder
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import androidx.room.TypeConverter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -86,12 +87,9 @@ data class RepeatRule(
     val durationCount: Int = 5,
     val untilDateMillis: Long? = null
 ) {
-    val isActive: Boolean
-        get() = unit != RepeatUnit.NONE
-
     fun toJsonString(): String {
         val obj = JSONObject()
-        obj.put("enabled", isActive)
+        obj.put("enabled", enabled && unit != RepeatUnit.NONE)
         obj.put("interval", interval.coerceAtLeast(1))
         obj.put("unit", unit.name)
         obj.put("weekDays", JSONArray(weekDays))
@@ -115,7 +113,7 @@ data class RepeatRule(
     }
 
     fun getSummaryText(baseCal: Calendar = Calendar.getInstance()): String {
-        if (unit == RepeatUnit.NONE) return "Does not repeat"
+        if (!enabled || unit == RepeatUnit.NONE) return "Does not repeat"
         val everyText = if (interval == 1) {
             "Every ${unit.label.lowercase(Locale.getDefault())}"
         } else {
@@ -189,7 +187,6 @@ data class RepeatRule(
             if (raw.isNullOrBlank()) return RepeatRule()
             return try {
                 val obj = JSONObject(raw)
-                val unit = RepeatUnit.fromName(obj.optString("unit"))
                 val weekDaysArr = obj.optJSONArray("weekDays")
                 val weekDays = mutableListOf<Int>()
                 if (weekDaysArr != null) {
@@ -211,8 +208,10 @@ data class RepeatRule(
                         yearlyMonths.add(yearlyMonthsArr.optInt(i))
                     }
                 }
+                val unit = RepeatUnit.fromName(obj.optString("unit"))
+                val enabled = obj.optBoolean("enabled", unit != RepeatUnit.NONE) && unit != RepeatUnit.NONE
                 RepeatRule(
-                    enabled = obj.optBoolean("enabled", unit != RepeatUnit.NONE),
+                    enabled = enabled,
                     interval = obj.optInt("interval", 1).coerceAtLeast(1),
                     unit = unit,
                     weekDays = weekDays,
@@ -252,7 +251,6 @@ data class CategoryEntity(
 data class ReminderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val title: String,
-    val notes: String = "",
     val triggerTimeMillis: Long? = null,
     val isAllDay: Boolean = false,
     val placeName: String? = null,
@@ -271,12 +269,24 @@ data class ReminderEntity(
 ) {
     fun getRepeatRule(): RepeatRule = RepeatRule.fromJsonString(repeatRuleJson)
 
-    fun getChecklistItems(): List<ChecklistItem> {
-        return Converters().jsonToChecklist(checklistJson)
-    }
+    fun getChecklistItems(): List<ChecklistItem> = Converters().jsonToChecklist(checklistJson)
 }
 
 class Converters {
+    @TypeConverter
+    fun fromStringList(value: List<String>): String = value.joinToString(separator = "|||")
+
+    @TypeConverter
+    fun toStringList(value: String): List<String> =
+        if (value.isBlank()) emptyList() else value.split("|||")
+
+    @TypeConverter
+    fun fromIntList(value: List<Int>): String = value.joinToString(separator = ",")
+
+    @TypeConverter
+    fun toIntList(value: String): List<Int> =
+        if (value.isBlank()) emptyList() else value.split(",").mapNotNull { it.trim().toIntOrNull() }
+
     fun checklistToJson(items: List<ChecklistItem>): String {
         if (items.isEmpty()) return ""
         val arr = JSONArray()
