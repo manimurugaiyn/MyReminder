@@ -40,8 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.example.myreminder.ReminderImporter.ImportedReminder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -56,6 +56,15 @@ var TextSecondary by mutableStateOf(Color(0xFF6E6E73))
 var DividerGray by mutableStateOf(Color(0xFFE5E5EA))
 var PastTimeOrange by mutableStateOf(Color(0xFFE65100))
 val AccentBlue = Color(0xFF2979FF)
+
+data class ImportCandidate(
+    val title: String,
+    val triggerTimeMillis: Long?,
+    val repeatRule: RepeatRule
+)
+
+fun alertStrengthFromString(value: String?): AlertStrength =
+    runCatching { AlertStrength.valueOf(value ?: "") }.getOrDefault(AlertStrength.STRONG)
 
 enum class AppScreen {
     HOME,
@@ -204,10 +213,8 @@ fun MyReminderRoot(
 
     var editingReminderId by remember { mutableStateOf<Long?>(null) }
     var draftTitle by remember { mutableStateOf("") }
-    var draftNotes by remember { mutableStateOf("") }
     var draftChecklist by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
-    var draftHasDateTime by remember { mutableStateOf(false) }
-    var draftTriggerMillis by remember { mutableStateOf(System.currentTimeMillis() + 3600_000L) }
+    var draftTriggerMillis by remember { mutableStateOf<Long?>(null) }
     var draftIsAllDay by remember { mutableStateOf(false) }
     var draftRepeatRule by remember { mutableStateOf(RepeatRule()) }
     var draftPlaceName by remember { mutableStateOf<String?>(null) }
@@ -218,7 +225,7 @@ fun MyReminderRoot(
 
     var viewingReminderId by remember { mutableStateOf<Long?>(null) }
     var isImporting by remember { mutableStateOf(false) }
-    var importedCandidates by remember { mutableStateOf<List<ImportedReminder>>(emptyList()) }
+    var importedCandidates by remember { mutableStateOf<List<ImportCandidate>>(emptyList()) }
     var selectedImportIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showEmptyRecycleConfirm by remember { mutableStateOf(false) }
@@ -246,7 +253,7 @@ fun MyReminderRoot(
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            if (dao.getCategoryCount() == 0) {
+            if (dao.getAllCategories().first().isEmpty()) {
                 dao.insertCategory(CategoryEntity(id = 1L, name = "My reminders", colorHex = 0xFF2979FF, iconType = "BELL"))
                 dao.insertCategory(CategoryEntity(id = 2L, name = "Personal", colorHex = 0xFF43A047, iconType = "CHECK"))
                 dao.insertCategory(CategoryEntity(id = 3L, name = "Work", colorHex = 0xFFFB8C00, iconType = "BELL"))
@@ -303,7 +310,7 @@ fun MyReminderRoot(
                     triggerTimeMillis = parsed.triggerTimeMillis,
                     repeatRuleJson = converters.repeatRuleToJson(parsed.repeatRule),
                     categoryId = selectedCategoryId ?: 1L,
-                    alertStrength = AlertStrength.STRONG,
+                    alertStrength = AlertStrength.STRONG.name,
                     createdAtMillis = now,
                     lastModifiedMillis = now
                 )
@@ -335,7 +342,9 @@ fun MyReminderRoot(
                 if (found.isEmpty()) {
                     Toast.makeText(context, "No reminders detected in selected screenshots", Toast.LENGTH_LONG).show()
                 } else {
-                    importedCandidates = found
+                    importedCandidates = found.map {
+                        ImportCandidate(it.title, it.triggerTimeMillis, it.repeatRule)
+                    }
                     selectedImportIndices = found.indices.toSet()
                     showImportDialog = true
                 }
@@ -355,7 +364,6 @@ fun MyReminderRoot(
                 allItems.forEach { item ->
                     val obj = JSONObject().apply {
                         put("title", item.title)
-                        put("notes", item.notes)
                         put("checklistJson", item.checklistJson)
                         put("triggerTimeMillis", item.triggerTimeMillis ?: JSONObject.NULL)
                         put("isAllDay", item.isAllDay)
@@ -407,14 +415,13 @@ fun MyReminderRoot(
                             val deletedAt = if (obj.isNull("deletedAtMillis")) null else obj.getLong("deletedAtMillis")
                             val entity = ReminderEntity(
                                 title = obj.optString("title", ""),
-                                notes = obj.optString("notes", ""),
                                 checklistJson = obj.optString("checklistJson", "[]"),
                                 triggerTimeMillis = trigger,
                                 isAllDay = obj.optBoolean("isAllDay", false),
                                 repeatRuleJson = obj.optString("repeatRuleJson", "{}"),
                                 placeName = if (obj.isNull("placeName")) null else obj.optString("placeName"),
                                 categoryId = obj.optLong("categoryId", 1L),
-                                alertStrength = obj.optString("alertStrength", AlertStrength.STRONG),
+                                alertStrength = obj.optString("alertStrength", AlertStrength.STRONG.name),
                                 isStarred = obj.optBoolean("isStarred", false),
                                 isCompleted = obj.optBoolean("isCompleted", false),
                                 completedAtMillis = completedAt,
@@ -465,10 +472,8 @@ fun MyReminderRoot(
     ) {
         editingReminderId = null
         draftTitle = initialText
-        draftNotes = ""
         draftChecklist = if (openChecklist) listOf(ChecklistItem(text = "", isChecked = false)) else emptyList()
-        draftHasDateTime = openTime
-        draftTriggerMillis = System.currentTimeMillis() + 3600_000L
+        draftTriggerMillis = if (openTime) System.currentTimeMillis() + 3600_000L else null
         draftIsAllDay = false
         draftRepeatRule = RepeatRule()
         draftPlaceName = if (openPlace) "" else null
@@ -482,16 +487,14 @@ fun MyReminderRoot(
     fun openEditorForExisting(reminder: ReminderEntity) {
         editingReminderId = reminder.id
         draftTitle = reminder.title
-        draftNotes = reminder.notes
         draftChecklist = converters.jsonToChecklist(reminder.checklistJson)
-        draftHasDateTime = reminder.triggerTimeMillis != null
-        draftTriggerMillis = reminder.triggerTimeMillis ?: (System.currentTimeMillis() + 3600_000L)
+        draftTriggerMillis = reminder.triggerTimeMillis
         draftIsAllDay = reminder.isAllDay
         draftRepeatRule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
         draftPlaceName = reminder.placeName
         draftImageUri = reminder.imageUri
         draftCategoryId = reminder.categoryId
-        draftAlertStrength = reminder.alertStrength
+        draftAlertStrength = alertStrengthFromString(reminder.alertStrength)
         draftIsStarred = reminder.isStarred
         currentScreen = AppScreen.EDIT
     }
@@ -598,7 +601,7 @@ fun MyReminderRoot(
                             triggerTimeMillis = parsed.triggerTimeMillis,
                             repeatRuleJson = converters.repeatRuleToJson(parsed.repeatRule),
                             categoryId = catId,
-                            alertStrength = AlertStrength.STRONG,
+                            alertStrength = AlertStrength.STRONG.name,
                             createdAtMillis = now,
                             lastModifiedMillis = now
                         )
@@ -654,19 +657,15 @@ fun MyReminderRoot(
                 isEditing = editingReminderId != null,
                 title = draftTitle,
                 onTitleChange = { draftTitle = it },
-                notes = draftNotes,
-                onNotesChange = { draftNotes = it },
                 checklist = draftChecklist,
                 onChecklistChange = { draftChecklist = it },
-                hasDateTime = draftHasDateTime,
-                onHasDateTimeChange = { draftHasDateTime = it },
                 triggerMillis = draftTriggerMillis,
                 onTriggerMillisChange = { draftTriggerMillis = it },
                 isAllDay = draftIsAllDay,
                 onIsAllDayChange = { draftIsAllDay = it },
                 repeatRule = draftRepeatRule,
                 onOpenRepeatScreen = { currentScreen = AppScreen.REPEAT },
-                placeName = draftPlaceName,
+                placeName = draftPlaceName ?: "",
                 onPlaceNameChange = { draftPlaceName = it },
                 imageUri = draftImageUri,
                 onImageUriChange = { draftImageUri = it },
@@ -676,7 +675,7 @@ fun MyReminderRoot(
                 alertStrength = draftAlertStrength,
                 onAlertStrengthChange = { draftAlertStrength = it },
                 isStarred = draftIsStarred,
-                onIsStarredChange = { draftIsStarred = it },
+                onToggleStar = { draftIsStarred = !draftIsStarred },
                 onCancel = {
                     currentScreen = if (viewingReminderId != null && editingReminderId == viewingReminderId) {
                         AppScreen.DETAIL
@@ -687,22 +686,21 @@ fun MyReminderRoot(
                 onSave = {
                     scope.launch {
                         val now = System.currentTimeMillis()
-                        val finalTrigger = if (draftHasDateTime) draftTriggerMillis else null
+                        val finalTrigger = draftTriggerMillis
                         val existing = editingReminderId?.let { id ->
                             (activeReminders + completedReminders + deletedReminders).firstOrNull { it.id == id }
                         }
                         val entity = ReminderEntity(
                             id = existing?.id ?: 0L,
                             title = draftTitle.trim(),
-                            notes = draftNotes.trim(),
                             checklistJson = converters.checklistToJson(draftChecklist.filter { it.text.isNotBlank() }),
                             triggerTimeMillis = finalTrigger,
                             isAllDay = draftIsAllDay,
-                            repeatRuleJson = converters.repeatRuleToJson(if (draftHasDateTime) draftRepeatRule else RepeatRule()),
+                            repeatRuleJson = converters.repeatRuleToJson(if (finalTrigger != null) draftRepeatRule else RepeatRule()),
                             placeName = draftPlaceName?.trim()?.takeIf { it.isNotEmpty() },
                             imageUri = draftImageUri,
                             categoryId = draftCategoryId,
-                            alertStrength = draftAlertStrength,
+                            alertStrength = draftAlertStrength.name,
                             isStarred = draftIsStarred,
                             isCompleted = existing?.isCompleted ?: false,
                             completedAtMillis = existing?.completedAtMillis,
@@ -734,7 +732,7 @@ fun MyReminderRoot(
         AppScreen.REPEAT -> {
             RepeatScreen(
                 initialRule = draftRepeatRule,
-                baseTriggerMillis = draftTriggerMillis,
+                baseTriggerMillis = draftTriggerMillis ?: System.currentTimeMillis(),
                 onBack = { currentScreen = AppScreen.EDIT },
                 onDone = { updatedRule ->
                     draftRepeatRule = updatedRule
@@ -776,11 +774,11 @@ fun MyReminderRoot(
                             currentScreen = AppScreen.HOME
                         }
                     },
-                    onToggleChecklistItem = { itemIndex ->
+                    onToggleChecklistItem = { itemId ->
                         scope.launch {
                             val list = converters.jsonToChecklist(reminder.checklistJson)
-                            val updatedList = list.mapIndexed { idx, item ->
-                                if (idx == itemIndex) item.copy(isChecked = !item.isChecked) else item
+                            val updatedList = list.map { item ->
+                                if (item.id == itemId) item.copy(isChecked = !item.isChecked) else item
                             }
                             val updated = reminder.copy(
                                 checklistJson = converters.checklistToJson(updatedList),
@@ -830,9 +828,6 @@ fun MyReminderRoot(
                                 reminder.triggerTimeMillis?.let {
                                     val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
                                     append(" - ${fmt.format(Date(it))}")
-                                }
-                                if (reminder.notes.isNotBlank()) {
-                                    append(": ${reminder.notes}")
                                 }
                             })
                         }
@@ -884,7 +879,7 @@ fun MyReminderRoot(
                                 }
                                 if (item.repeatRule.unit != RepeatUnit.NONE) {
                                     Text(
-                                        item.repeatRule.getSummaryText(item.triggerTimeMillis),
+                                        item.repeatRule.getSummaryText(item.triggerTimeMillis ?: System.currentTimeMillis()),
                                         fontSize = 12.sp,
                                         color = TextSecondary
                                     )
@@ -909,7 +904,7 @@ fun MyReminderRoot(
                                         triggerTimeMillis = item.triggerTimeMillis,
                                         repeatRuleJson = converters.repeatRuleToJson(item.repeatRule),
                                         categoryId = selectedCategoryId ?: 1L,
-                                        alertStrength = AlertStrength.STRONG,
+                                        alertStrength = AlertStrength.STRONG.name,
                                         createdAtMillis = now,
                                         lastModifiedMillis = now
                                     )
