@@ -2,17 +2,16 @@ package com.example.myreminder
 
 import android.Manifest
 import android.app.Activity
-import android.content.Context
+import android.app.RingtoneManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -23,8 +22,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,12 +29,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,13 +51,13 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.*
 
-val AccentBlue = Color(0xFF3E68E6)
-var BgGray by mutableStateOf(Color(0xFFF2F3F7))
+val AccentBlue = Color(0xFF1A73E8)
+var BgGray by mutableStateOf(Color(0xFFF5F6F8))
 var CardWhite by mutableStateOf(Color(0xFFFFFFFF))
-var TextPrimary by mutableStateOf(Color(0xFF191C24))
+var TextPrimary by mutableStateOf(Color(0xFF1F1F1F))
 var TextSecondary by mutableStateOf(Color(0xFF6B7280))
 var DividerGray by mutableStateOf(Color(0xFFE5E7EB))
-var PastTimeOrange by mutableStateOf(Color(0xFFE65100))
+var PastTimeOrange by mutableStateOf(Color(0xFFD93025))
 
 private enum class AppScreen {
     HOME,
@@ -70,70 +69,109 @@ private enum class AppScreen {
 class MainActivity : ComponentActivity() {
 
     private var widgetActionState by mutableStateOf<String?>(null)
-    private var widgetReminderIdState by mutableStateOf(-1L)
-    private var widgetTriggerCounter by mutableIntStateOf(0)
+    private var widgetReminderIdState by mutableStateOf<Long?>(null)
+    private var widgetEventNonce by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         handleWidgetIntent(intent)
 
+        val db = ReminderDatabase.getDatabase(applicationContext)
+        val dao = db.reminderDao()
+        val converters = Converters()
+
         lifecycleScope.launch(Dispatchers.IO) {
-            val db = ReminderDatabase.getInstance(applicationContext)
-            db.ensureDefaultCategories()
-            runRetentionCleanup(applicationContext, db.reminderDao())
+            if (dao.getCategoryCount() == 0) {
+                dao.insertCategory(CategoryEntity(id = 1L, name = "My reminders", colorHex = 0xFFFF9800, iconType = "BELL", isShared = false))
+                dao.insertCategory(CategoryEntity(id = 2L, name = "Personal", colorHex = 0xFF1A73E8, iconType = "BELL", isShared = false))
+                dao.insertCategory(CategoryEntity(id = 3L, name = "Work", colorHex = 0xFF43A047, iconType = "CHECK", isShared = false))
+                dao.insertCategory(CategoryEntity(id = 4L, name = "Shopping", colorHex = 0xFF8E24AA, iconType = "CHECK", isShared = false))
+            }
+
+            val now = System.currentTimeMillis()
+            val completedDays = AlertPreferences.getCompletedRetentionDays(applicationContext)
+            if (completedDays > 0) {
+                dao.purgeOldCompletedReminders(now - completedDays * 86_400_000L)
+            }
+            val recycleDays = AlertPreferences.getRecycleRetentionDays(applicationContext)
+            if (recycleDays > 0) {
+                dao.purgeOldDeletedReminders(now - recycleDays * 86_400_000L)
+            }
         }
 
         setContent {
-            val darkTheme = isSystemInDarkTheme()
-            SideEffect {
-                enableEdgeToEdge()
-                if (darkTheme) {
-                    BgGray = Color(0xFF10131A)
-                    CardWhite = Color(0xFF1B202C)
-                    TextPrimary = Color(0xFFF3F4F6)
-                    TextSecondary = Color(0xFF9CA3AF)
-                    DividerGray = Color(0xFF2B3242)
-                    PastTimeOrange = Color(0xFFFF8A65)
+            val isDark = isSystemInDarkTheme()
+
+            LaunchedEffect(isDark) {
+                if (isDark) {
+                    BgGray = Color(0xFF121316)
+                    CardWhite = Color(0xFF1E2025)
+                    TextPrimary = Color(0xFFF1F3F4)
+                    TextSecondary = Color(0xFF9AA0A6)
+                    DividerGray = Color(0xFF2E3138)
+                    PastTimeOrange = Color(0xFFF28B82)
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    )
                 } else {
-                    BgGray = Color(0xFFF2F3F7)
+                    BgGray = Color(0xFFF5F6F8)
                     CardWhite = Color(0xFFFFFFFF)
-                    TextPrimary = Color(0xFF191C24)
+                    TextPrimary = Color(0xFF1F1F1F)
                     TextSecondary = Color(0xFF6B7280)
                     DividerGray = Color(0xFFE5E7EB)
-                    PastTimeOrange = Color(0xFFE65100)
+                    PastTimeOrange = Color(0xFFD93025)
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        ),
+                        navigationBarStyle = SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
+                    )
                 }
             }
 
-            val colorScheme = if (darkTheme) {
+            val colorScheme = if (isDark) {
                 darkColorScheme(
-                    primary = AccentBlue,
-                    background = Color(0xFF10131A),
-                    surface = Color(0xFF1B202C),
-                    onPrimary = Color.White,
-                    onBackground = Color(0xFFF3F4F6),
-                    onSurface = Color(0xFFF3F4F6)
+                    primary = Color(0xFF8AB4F8),
+                    background = Color(0xFF121316),
+                    surface = Color(0xFF1E2025),
+                    onPrimary = Color(0xFF062E6F),
+                    onBackground = Color(0xFFF1F3F4),
+                    onSurface = Color(0xFFF1F3F4)
                 )
             } else {
                 lightColorScheme(
                     primary = AccentBlue,
-                    background = Color(0xFFF2F3F7),
+                    background = Color(0xFFF5F6F8),
                     surface = Color(0xFFFFFFFF),
                     onPrimary = Color.White,
-                    onBackground = Color(0xFF191C24),
-                    onSurface = Color(0xFF191C24)
+                    onBackground = Color(0xFF1F1F1F),
+                    onSurface = Color(0xFF1F1F1F)
                 )
             }
 
             MaterialTheme(colorScheme = colorScheme) {
-                MyReminderApp(
-                    widgetAction = widgetActionState,
-                    widgetReminderId = widgetReminderIdState,
-                    widgetTriggerCounter = widgetTriggerCounter,
-                    onConsumeWidgetAction = {
-                        widgetActionState = null
-                        widgetReminderIdState = -1L
-                    }
-                )
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = BgGray
+                ) {
+                    MyReminderRoot(
+                        dao = dao,
+                        converters = converters,
+                        widgetAction = widgetActionState,
+                        widgetReminderId = widgetReminderIdState,
+                        widgetEventNonce = widgetEventNonce,
+                        onConsumeWidgetEvent = {
+                            widgetActionState = null
+                            widgetReminderIdState = null
+                        }
+                    )
+                }
             }
         }
     }
@@ -146,42 +184,25 @@ class MainActivity : ComponentActivity() {
 
     private fun handleWidgetIntent(intent: Intent?) {
         if (intent == null) return
-        val action = intent.getStringExtra(ReminderWidgetProvider.EXTRA_WIDGET_ACTION)
-        val reminderId = intent.getLongExtra(ReminderWidgetProvider.EXTRA_REMINDER_ID, -1L)
-        if (action != null || reminderId > 0L) {
-            widgetActionState = action
-            widgetReminderIdState = reminderId
-            widgetTriggerCounter++
-        }
-    }
-}
-
-private suspend fun runRetentionCleanup(context: Context, dao: ReminderDao) {
-    val now = System.currentTimeMillis()
-    val completedDays = AlertPreferences.getCompletedRetentionDays(context)
-    if (completedDays > 0) {
-        val cutoff = now - completedDays * 86_400_000L
-        dao.purgeOldCompletedReminders(cutoff)
-    }
-    val recycleDays = AlertPreferences.getRecycleRetentionDays(context)
-    if (recycleDays > 0) {
-        val cutoff = now - recycleDays * 86_400_000L
-        dao.purgeOldDeletedReminders(cutoff)
+        val action = intent.getStringExtra(ReminderWidgetProvider.EXTRA_WIDGET_ACTION) ?: return
+        val remId = intent.getLongExtra(ReminderWidgetProvider.EXTRA_REMINDER_ID, -1L).takeIf { it > 0L }
+        widgetActionState = action
+        widgetReminderIdState = remId
+        widgetEventNonce += 1
     }
 }
 
 @Composable
-private fun MyReminderApp(
+private fun MyReminderRoot(
+    dao: ReminderDao,
+    converters: Converters,
     widgetAction: String?,
-    widgetReminderId: Long,
-    widgetTriggerCounter: Int,
-    onConsumeWidgetAction: () -> Unit
+    widgetReminderId: Long?,
+    widgetEventNonce: Int,
+    onConsumeWidgetEvent: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val db = remember { ReminderDatabase.getInstance(context) }
-    val dao = remember { db.reminderDao() }
-    val converters = remember { Converters() }
 
     val activeReminders by dao.getActiveReminders().collectAsState(initial = emptyList())
     val completedReminders by dao.getCompletedReminders().collectAsState(initial = emptyList())
@@ -189,32 +210,61 @@ private fun MyReminderApp(
     val categories by dao.getAllCategories().collectAsState(initial = emptyList())
 
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
-    var previousScreenBeforeEdit by remember { mutableStateOf(AppScreen.HOME) }
     var selectedCategoryId by remember { mutableStateOf<Long?>(null) }
     var showCompleted by remember { mutableStateOf(false) }
     var showRecycle by remember { mutableStateOf(false) }
     var focusQuickAddTrigger by remember { mutableIntStateOf(0) }
 
+    var activeDetailId by remember { mutableStateOf<Long?>(null) }
     var editingReminderId by remember { mutableStateOf<Long?>(null) }
+    var cameFromDetail by remember { mutableStateOf(false) }
+
     var draftTitle by remember { mutableStateOf("") }
     var draftChecklist by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
     var draftImageUri by remember { mutableStateOf<String?>(null) }
     var draftTriggerMillis by remember { mutableStateOf<Long?>(null) }
     var draftIsAllDay by remember { mutableStateOf(false) }
     var draftPlaceName by remember { mutableStateOf("") }
-    var draftCategoryId by remember { mutableStateOf(1L) }
+    var draftCategoryId by remember { mutableLongStateOf(1L) }
     var draftAlertStrength by remember { mutableStateOf(AlertStrength.STRONG) }
     var draftRepeatRule by remember { mutableStateOf(RepeatRule()) }
     var draftIsStarred by remember { mutableStateOf(false) }
 
-    var detailReminderId by remember { mutableStateOf<Long?>(null) }
+    var isImporting by remember { mutableStateOf(false) }
+    var importedCandidates by remember { mutableStateOf<List<ImportedReminder>>(emptyList()) }
+    var showImportDialog by remember { mutableStateOf(false) }
 
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
-    var showEmptyRecycleDialog by remember { mutableStateOf(false) }
-    var isImporting by remember { mutableStateOf(false) }
-    var importedCandidates by remember { mutableStateOf<List<ImportedReminderCandidate>>(emptyList()) }
-    var showImportDialog by remember { mutableStateOf(false) }
+    var showEmptyRecycleConfirm by remember { mutableStateOf(false) }
+
+    var ringtoneTitle by remember { mutableStateOf(AlertPreferences.getRingtoneTitle(context)) }
+    var vibrationIndex by remember { mutableIntStateOf(AlertPreferences.getVibrationIndex(context)) }
+    var watchPulseEnabled by remember { mutableStateOf(AlertPreferences.isWatchPulseEnabled(context)) }
+    var completedRetentionDays by remember { mutableIntStateOf(AlertPreferences.getCompletedRetentionDays(context)) }
+    var recycleRetentionDays by remember { mutableIntStateOf(AlertPreferences.getRecycleRetentionDays(context)) }
+    var widgetThemeKey by remember { mutableStateOf(AlertPreferences.getWidgetThemeKey(context)) }
+
+    LaunchedEffect(widgetEventNonce, activeReminders) {
+        if (widgetEventNonce > 0 && widgetAction != null) {
+            when (widgetAction) {
+                ReminderWidgetProvider.ACTION_QUICK_ADD -> {
+                    currentScreen = AppScreen.HOME
+                    showCompleted = false
+                    showRecycle = false
+                    focusQuickAddTrigger += 1
+                    onConsumeWidgetEvent()
+                }
+                ReminderWidgetProvider.ACTION_OPEN_DETAIL -> {
+                    if (widgetReminderId != null) {
+                        activeDetailId = widgetReminderId
+                        currentScreen = AppScreen.DETAIL
+                        onConsumeWidgetEvent()
+                    }
+                }
+            }
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -222,99 +272,39 @@ private fun MyReminderApp(
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-    }
-
-    LaunchedEffect(widgetTriggerCounter) {
-        if (widgetTriggerCounter > 0) {
-            when (widgetAction) {
-                ReminderWidgetProvider.ACTION_QUICK_ADD -> {
-                    selectedCategoryId = null
-                    showCompleted = false
-                    showRecycle = false
-                    currentScreen = AppScreen.HOME
-                    focusQuickAddTrigger++
-                    onConsumeWidgetAction()
-                }
-                ReminderWidgetProvider.ACTION_OPEN_DETAIL -> {
-                    if (widgetReminderId > 0L) {
-                        detailReminderId = widgetReminderId
-                        currentScreen = AppScreen.DETAIL
-                    }
-                    onConsumeWidgetAction()
-                }
-            }
-        }
-    }
-
-    fun openEditorForNew(
-        initialTitle: String = "",
-        openChecklist: Boolean = false,
-        openTime: Boolean = false,
-        openPlace: Boolean = false,
-        initialImageUri: String? = null,
-        categoryId: Long = 1L
-    ) {
-        previousScreenBeforeEdit = AppScreen.HOME
-        editingReminderId = null
-        draftTitle = initialTitle
-        draftChecklist = if (openChecklist) listOf(ChecklistItem(text = "")) else emptyList()
-        draftImageUri = initialImageUri
-        draftTriggerMillis = if (openTime) {
-            Calendar.getInstance().apply {
-                add(Calendar.HOUR_OF_DAY, 1)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-            }.timeInMillis
-        } else null
-        draftIsAllDay = false
-        draftPlaceName = if (openPlace) " " else ""
-        draftCategoryId = categoryId
-        draftAlertStrength = AlertStrength.STRONG
-        draftRepeatRule = RepeatRule()
-        draftIsStarred = false
-        currentScreen = AppScreen.CREATE_EDIT
-    }
-
-    fun openEditorForExisting(reminder: ReminderEntity, fromScreen: AppScreen) {
-        previousScreenBeforeEdit = fromScreen
-        editingReminderId = reminder.id
-        draftTitle = reminder.title
-        draftChecklist = converters.jsonToChecklist(reminder.checklistJson)
-        draftImageUri = reminder.imageUri
-        draftTriggerMillis = reminder.triggerTimeMillis
-        draftIsAllDay = reminder.isAllDay
-        draftPlaceName = reminder.placeName ?: ""
-        draftCategoryId = reminder.categoryId
-        draftAlertStrength = AlertStrength.fromName(reminder.alertStrength)
-        draftRepeatRule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
-        draftIsStarred = reminder.isStarred
-        currentScreen = AppScreen.CREATE_EDIT
     }
 
     val voiceLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val spoken = matches?.firstOrNull()?.trim().orEmpty()
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
             if (spoken.isNotEmpty()) {
                 val parsed = ReminderImporter.parseVoiceInput(spoken)
-                val defaultCat = selectedCategoryId ?: (categories.firstOrNull()?.id ?: 1L)
+                val now = System.currentTimeMillis()
+                val entity = ReminderEntity(
+                    title = parsed.title,
+                    triggerTimeMillis = parsed.triggerTimeMillis,
+                    isAllDay = false,
+                    categoryId = selectedCategoryId ?: 1L,
+                    alertStrength = AlertStrength.STRONG,
+                    repeatRuleJson = converters.repeatRuleToJson(RepeatRule()),
+                    createdAtMillis = now,
+                    lastModifiedMillis = now
+                )
                 scope.launch(Dispatchers.IO) {
-                    val now = System.currentTimeMillis()
-                    val entity = ReminderEntity(
-                        title = parsed.title,
-                        triggerTimeMillis = parsed.triggerTimeMillis,
-                        categoryId = defaultCat,
-                        alertStrength = AlertStrength.STRONG.name,
-                        repeatRuleJson = converters.repeatRuleToJson(parsed.repeatRule),
-                        createdAtMillis = now,
-                        lastModifiedMillis = now
-                    )
                     val newId = dao.insertReminder(entity)
                     val saved = entity.copy(id = newId)
                     if (saved.triggerTimeMillis != null) {
@@ -334,14 +324,16 @@ private fun MyReminderApp(
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             isImporting = true
-            scope.launch {
+            scope.launch(Dispatchers.IO) {
                 val extracted = ReminderImporter.extractRemindersFromScreenshots(context, uris)
-                isImporting = false
-                if (extracted.isEmpty()) {
-                    Toast.makeText(context, "No reminders detected in selected images", Toast.LENGTH_SHORT).show()
-                } else {
-                    importedCandidates = extracted
-                    showImportDialog = true
+                withContext(Dispatchers.Main) {
+                    isImporting = false
+                    if (extracted.isEmpty()) {
+                        Toast.makeText(context, "No reminders detected in selected images.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        importedCandidates = extracted
+                        showImportDialog = true
+                    }
                 }
             }
         }
@@ -353,36 +345,25 @@ private fun MyReminderApp(
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 try {
-                    val all = activeReminders + completedReminders + deletedReminders
-                    val array = JSONArray()
+                    val all = activeReminders + completedReminders
+                    val arr = JSONArray()
                     all.forEach { r ->
                         val obj = JSONObject().apply {
                             put("title", r.title)
                             put("checklistJson", r.checklistJson)
-                            put("imageUri", r.imageUri ?: "")
-                            put("triggerTimeMillis", r.triggerTimeMillis ?: -1L)
+                            put("triggerTimeMillis", r.triggerTimeMillis ?: JSONObject.NULL)
                             put("isAllDay", r.isAllDay)
-                            put("placeName", r.placeName ?: "")
+                            put("placeName", r.placeName ?: JSONObject.NULL)
                             put("categoryId", r.categoryId)
-                            put("alertStrength", r.alertStrength)
+                            put("alertStrength", r.alertStrength.name)
                             put("repeatRuleJson", r.repeatRuleJson)
                             put("isStarred", r.isStarred)
                             put("isCompleted", r.isCompleted)
-                            put("completedAtMillis", r.completedAtMillis ?: -1L)
-                            put("isDeleted", r.isDeleted)
-                            put("deletedAtMillis", r.deletedAtMillis ?: -1L)
-                            put("createdAtMillis", r.createdAtMillis)
                         }
-                        array.put(obj)
-                    }
-                    val root = JSONObject().apply {
-                        put("app", "MyReminder")
-                        put("version", BuildConfig.VERSION_NAME)
-                        put("exportedAtMillis", System.currentTimeMillis())
-                        put("reminders", array)
+                        arr.put(obj)
                     }
                     context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(root.toString(2).toByteArray(Charsets.UTF_8))
+                        out.write(arr.toString(2).toByteArray(Charsets.UTF_8))
                     }
                     withContext(Dispatchers.Main) {
                         Toast.makeText(context, "Exported ${all.size} reminders", Toast.LENGTH_SHORT).show()
@@ -403,36 +384,33 @@ private fun MyReminderApp(
             scope.launch(Dispatchers.IO) {
                 try {
                     val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    val root = JSONObject(text)
-                    val array = root.optJSONArray("reminders") ?: JSONArray()
+                    val arr = JSONArray(text)
                     val now = System.currentTimeMillis()
                     var count = 0
-                    for (i in 0 until array.length()) {
-                        val obj = array.getJSONObject(i)
-                        val trig = obj.optLong("triggerTimeMillis", -1L).takeIf { it > 0L }
-                        val compAt = obj.optLong("completedAtMillis", -1L).takeIf { it > 0L }
-                        val delAt = obj.optLong("deletedAtMillis", -1L).takeIf { it > 0L }
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val title = obj.optString("title", "").trim()
+                        if (title.isEmpty()) continue
+                        val trig = if (obj.isNull("triggerTimeMillis")) null else obj.optLong("triggerTimeMillis")
+                        val strengthName = obj.optString("alertStrength", AlertStrength.STRONG.name)
+                        val strength = AlertStrength.entries.firstOrNull { it.name == strengthName } ?: AlertStrength.STRONG
                         val entity = ReminderEntity(
-                            title = obj.optString("title", ""),
+                            title = title,
                             checklistJson = obj.optString("checklistJson", "[]"),
-                            imageUri = obj.optString("imageUri", "").takeIf { it.isNotBlank() },
                             triggerTimeMillis = trig,
                             isAllDay = obj.optBoolean("isAllDay", false),
-                            placeName = obj.optString("placeName", "").takeIf { it.isNotBlank() },
+                            placeName = if (obj.isNull("placeName")) null else obj.optString("placeName"),
                             categoryId = obj.optLong("categoryId", 1L),
-                            alertStrength = obj.optString("alertStrength", AlertStrength.STRONG.name),
+                            alertStrength = strength,
                             repeatRuleJson = obj.optString("repeatRuleJson", "{}"),
                             isStarred = obj.optBoolean("isStarred", false),
                             isCompleted = obj.optBoolean("isCompleted", false),
-                            completedAtMillis = compAt,
-                            isDeleted = obj.optBoolean("isDeleted", false),
-                            deletedAtMillis = delAt,
-                            createdAtMillis = obj.optLong("createdAtMillis", now),
+                            createdAtMillis = now,
                             lastModifiedMillis = now
                         )
                         val newId = dao.insertReminder(entity)
                         val saved = entity.copy(id = newId)
-                        if (!saved.isCompleted && !saved.isDeleted && saved.triggerTimeMillis != null && saved.triggerTimeMillis > now) {
+                        if (!saved.isCompleted && saved.triggerTimeMillis != null && saved.triggerTimeMillis > now) {
                             AlarmScheduler.scheduleReminder(context, saved)
                         }
                         count++
@@ -450,13 +428,82 @@ private fun MyReminderApp(
         }
     }
 
-    BackHandler(enabled = currentScreen != AppScreen.HOME) {
-        currentScreen = when (currentScreen) {
-            AppScreen.REPEAT -> AppScreen.CREATE_EDIT
-            AppScreen.CREATE_EDIT -> previousScreenBeforeEdit
-            AppScreen.DETAIL -> AppScreen.HOME
-            AppScreen.HOME -> AppScreen.HOME
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            AlertPreferences.setRingtoneUri(context, pickedUri)
+            ringtoneTitle = AlertPreferences.getRingtoneTitle(context)
         }
+    }
+
+    BackHandler(enabled = currentScreen != AppScreen.HOME || showCompleted || showRecycle) {
+        when (currentScreen) {
+            AppScreen.REPEAT -> currentScreen = AppScreen.CREATE_EDIT
+            AppScreen.CREATE_EDIT -> {
+                currentScreen = if (cameFromDetail && activeDetailId != null) AppScreen.DETAIL else AppScreen.HOME
+            }
+            AppScreen.DETAIL -> {
+                activeDetailId = null
+                currentScreen = AppScreen.HOME
+            }
+            AppScreen.HOME -> {
+                showCompleted = false
+                showRecycle = false
+                selectedCategoryId = null
+            }
+        }
+    }
+
+    fun openNewEditor(
+        initialTitle: String,
+        openChecklist: Boolean,
+        openTime: Boolean,
+        openPlace: Boolean,
+        imageUri: String?,
+        categoryId: Long
+    ) {
+        editingReminderId = null
+        cameFromDetail = false
+        draftTitle = initialTitle
+        draftChecklist = if (openChecklist) listOf(ChecklistItem(text = "")) else emptyList()
+        draftImageUri = imageUri
+        draftTriggerMillis = if (openTime) {
+            Calendar.getInstance().apply {
+                add(Calendar.HOUR_OF_DAY, 1)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+            }.timeInMillis
+        } else null
+        draftIsAllDay = false
+        draftPlaceName = if (openPlace) " " else ""
+        draftCategoryId = categoryId
+        draftAlertStrength = AlertStrength.STRONG
+        draftRepeatRule = RepeatRule()
+        draftIsStarred = false
+        currentScreen = AppScreen.CREATE_EDIT
+    }
+
+    fun openEditorForExisting(reminder: ReminderEntity, fromDetail: Boolean) {
+        editingReminderId = reminder.id
+        cameFromDetail = fromDetail
+        draftTitle = reminder.title
+        draftChecklist = converters.jsonToChecklist(reminder.checklistJson)
+        draftImageUri = reminder.imageUri
+        draftTriggerMillis = reminder.triggerTimeMillis
+        draftIsAllDay = reminder.isAllDay
+        draftPlaceName = reminder.placeName.orEmpty()
+        draftCategoryId = reminder.categoryId
+        draftAlertStrength = reminder.alertStrength
+        draftRepeatRule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
+        draftIsStarred = reminder.isStarred
+        currentScreen = AppScreen.CREATE_EDIT
     }
 
     when (currentScreen) {
@@ -478,21 +525,29 @@ private fun MyReminderApp(
                     showRecycle = recycle
                 },
                 onAddCategory = { name ->
-                    scope.launch(Dispatchers.IO) {
-                        val palette = listOf(0xFF3E68E6, 0xFF2E7D32, 0xFFE65100, 0xFF6A1B9A, 0xFF00838F)
-                        val color = palette[categories.size % palette.size]
-                        dao.insertCategory(CategoryEntity(name = name.trim(), colorHex = color))
+                    val trimmed = name.trim()
+                    if (trimmed.isNotEmpty()) {
+                        scope.launch(Dispatchers.IO) {
+                            dao.insertCategory(
+                                CategoryEntity(
+                                    name = trimmed,
+                                    colorHex = 0xFF1A73E8,
+                                    iconType = "BELL",
+                                    isShared = false
+                                )
+                            )
+                        }
                     }
                 },
                 onToggleComplete = { reminder ->
+                    val now = System.currentTimeMillis()
+                    val nextCompleted = !reminder.isCompleted
+                    val updated = reminder.copy(
+                        isCompleted = nextCompleted,
+                        completedAtMillis = if (nextCompleted) now else null,
+                        lastModifiedMillis = now
+                    )
                     scope.launch(Dispatchers.IO) {
-                        val now = System.currentTimeMillis()
-                        val nextCompleted = !reminder.isCompleted
-                        val updated = reminder.copy(
-                            isCompleted = nextCompleted,
-                            completedAtMillis = if (nextCompleted) now else null,
-                            lastModifiedMillis = now
-                        )
                         dao.updateReminder(updated)
                         if (nextCompleted) {
                             AlarmScheduler.cancelReminder(context, updated.id)
@@ -503,33 +558,33 @@ private fun MyReminderApp(
                     }
                 },
                 onOpenDetail = { reminder ->
-                    detailReminderId = reminder.id
+                    activeDetailId = reminder.id
                     currentScreen = AppScreen.DETAIL
                 },
                 onMoveToRecycle = { reminder ->
+                    val now = System.currentTimeMillis()
+                    val recycled = reminder.copy(
+                        isDeleted = true,
+                        deletedAtMillis = now,
+                        lastModifiedMillis = now
+                    )
                     scope.launch(Dispatchers.IO) {
-                        val now = System.currentTimeMillis()
-                        val updated = reminder.copy(
-                            isDeleted = true,
-                            deletedAtMillis = now,
-                            lastModifiedMillis = now
-                        )
-                        dao.updateReminder(updated)
-                        AlarmScheduler.cancelReminder(context, updated.id)
+                        dao.updateReminder(recycled)
+                        AlarmScheduler.cancelReminder(context, recycled.id)
                         ReminderWidgetProvider.notifyAllWidgets(context)
                     }
                 },
                 onRestoreDeleted = { reminder ->
+                    val now = System.currentTimeMillis()
+                    val restored = reminder.copy(
+                        isDeleted = false,
+                        deletedAtMillis = null,
+                        lastModifiedMillis = now
+                    )
                     scope.launch(Dispatchers.IO) {
-                        val now = System.currentTimeMillis()
-                        val updated = reminder.copy(
-                            isDeleted = false,
-                            deletedAtMillis = null,
-                            lastModifiedMillis = now
-                        )
-                        dao.updateReminder(updated)
-                        if (!updated.isCompleted && updated.triggerTimeMillis != null && updated.triggerTimeMillis > now) {
-                            AlarmScheduler.scheduleReminder(context, updated)
+                        dao.updateReminder(restored)
+                        if (!restored.isCompleted && restored.triggerTimeMillis != null && restored.triggerTimeMillis > now) {
+                            AlarmScheduler.scheduleReminder(context, restored)
                         }
                         ReminderWidgetProvider.notifyAllWidgets(context)
                     }
@@ -537,26 +592,27 @@ private fun MyReminderApp(
                 onDeleteForever = { reminder ->
                     scope.launch(Dispatchers.IO) {
                         AlarmScheduler.cancelReminder(context, reminder.id)
-                        dao.deleteById(reminder.id)
+                        dao.deleteReminder(reminder)
                         ReminderWidgetProvider.notifyAllWidgets(context)
                     }
                 },
                 onEmptyRecycleBinClick = {
-                    showEmptyRecycleDialog = true
+                    showEmptyRecycleConfirm = true
                 },
                 onQuickSave = { rawText, catId ->
                     val parsed = ReminderImporter.parseVoiceInput(rawText)
+                    val now = System.currentTimeMillis()
+                    val entity = ReminderEntity(
+                        title = parsed.title,
+                        triggerTimeMillis = parsed.triggerTimeMillis,
+                        isAllDay = false,
+                        categoryId = catId,
+                        alertStrength = AlertStrength.STRONG,
+                        repeatRuleJson = converters.repeatRuleToJson(RepeatRule()),
+                        createdAtMillis = now,
+                        lastModifiedMillis = now
+                    )
                     scope.launch(Dispatchers.IO) {
-                        val now = System.currentTimeMillis()
-                        val entity = ReminderEntity(
-                            title = parsed.title,
-                            triggerTimeMillis = parsed.triggerTimeMillis,
-                            categoryId = catId,
-                            alertStrength = AlertStrength.STRONG.name,
-                            repeatRuleJson = converters.repeatRuleToJson(parsed.repeatRule),
-                            createdAtMillis = now,
-                            lastModifiedMillis = now
-                        )
                         val newId = dao.insertReminder(entity)
                         val saved = entity.copy(id = newId)
                         if (saved.triggerTimeMillis != null) {
@@ -566,30 +622,35 @@ private fun MyReminderApp(
                     }
                 },
                 onExpandToFullEditor = { text, openChecklist, openTime, openPlace, imgUri, catId ->
-                    openEditorForNew(text, openChecklist, openTime, openPlace, imgUri, catId)
+                    openNewEditor(text, openChecklist, openTime, openPlace, imgUri, catId)
                 },
                 onVoiceInputClick = {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder...")
+                    }
                     try {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder...")
-                        }
                         voiceLauncher.launch(intent)
                     } catch (_: Exception) {
-                        Toast.makeText(context, "Voice recognition unavailable on this device", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Voice recognition not available on this device.", Toast.LENGTH_SHORT).show()
                     }
                 },
                 onImportScreenshotsClick = {
                     screenshotPickerLauncher.launch("image/*")
                 },
                 onExportBackupClick = {
-                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                    exportBackupLauncher.launch("myreminder_backup_$stamp.json")
+                    exportBackupLauncher.launch("myreminder_backup.json")
                 },
                 onRestoreBackupClick = {
                     restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
                 },
                 onSoundVibrationSettingsClick = {
+                    ringtoneTitle = AlertPreferences.getRingtoneTitle(context)
+                    vibrationIndex = AlertPreferences.getVibrationIndex(context)
+                    watchPulseEnabled = AlertPreferences.isWatchPulseEnabled(context)
+                    completedRetentionDays = AlertPreferences.getCompletedRetentionDays(context)
+                    recycleRetentionDays = AlertPreferences.getRecycleRetentionDays(context)
+                    widgetThemeKey = AlertPreferences.getWidgetThemeKey(context)
                     showSettingsDialog = true
                 },
                 onAboutClick = {
@@ -622,49 +683,55 @@ private fun MyReminderApp(
                 isStarred = draftIsStarred,
                 onToggleStar = { draftIsStarred = !draftIsStarred },
                 onOpenRepeatScreen = { currentScreen = AppScreen.REPEAT },
-                onCancel = { currentScreen = previousScreenBeforeEdit },
+                onCancel = {
+                    currentScreen = if (cameFromDetail && activeDetailId != null) AppScreen.DETAIL else AppScreen.HOME
+                },
                 onSave = {
-                    val cleanedChecklist = draftChecklist.filter { it.text.isNotBlank() }
-                    val finalTitle = draftTitle.trim().ifEmpty {
-                        if (cleanedChecklist.isNotEmpty()) "Checklist" else "Reminder"
+                    val cleanChecklist = draftChecklist.filter { it.text.isNotBlank() }
+                    val cleanTitle = draftTitle.trim()
+                    if (cleanTitle.isEmpty() && cleanChecklist.isEmpty()) {
+                        Toast.makeText(context, "Enter a title or checklist item", Toast.LENGTH_SHORT).show()
+                        return@CreateEditScreen
                     }
+                    val now = System.currentTimeMillis()
+                    val existing = editingReminderId?.let { id ->
+                        (activeReminders + completedReminders + deletedReminders).firstOrNull { it.id == id }
+                    }
+                    val entity = ReminderEntity(
+                        id = existing?.id ?: 0L,
+                        title = cleanTitle,
+                        checklistJson = converters.checklistToJson(cleanChecklist),
+                        imageUri = draftImageUri,
+                        triggerTimeMillis = draftTriggerMillis,
+                        isAllDay = draftIsAllDay,
+                        placeName = draftPlaceName.trim().takeIf { it.isNotEmpty() },
+                        categoryId = draftCategoryId,
+                        alertStrength = draftAlertStrength,
+                        repeatRuleJson = converters.repeatRuleToJson(draftRepeatRule),
+                        isStarred = draftIsStarred,
+                        isCompleted = existing?.isCompleted ?: false,
+                        completedAtMillis = existing?.completedAtMillis,
+                        isDeleted = existing?.isDeleted ?: false,
+                        deletedAtMillis = existing?.deletedAtMillis,
+                        createdAtMillis = existing?.createdAtMillis ?: now,
+                        lastModifiedMillis = now
+                    )
                     scope.launch(Dispatchers.IO) {
-                        val now = System.currentTimeMillis()
-                        val existing = editingReminderId?.let { dao.getReminderById(it) }
-                        val entity = ReminderEntity(
-                            id = existing?.id ?: 0L,
-                            title = finalTitle,
-                            checklistJson = converters.checklistToJson(cleanedChecklist),
-                            imageUri = draftImageUri,
-                            triggerTimeMillis = draftTriggerMillis,
-                            isAllDay = draftIsAllDay,
-                            placeName = draftPlaceName.trim().takeIf { it.isNotEmpty() },
-                            categoryId = draftCategoryId,
-                            alertStrength = draftAlertStrength.name,
-                            repeatRuleJson = converters.repeatRuleToJson(draftRepeatRule),
-                            isStarred = draftIsStarred,
-                            isCompleted = existing?.isCompleted ?: false,
-                            completedAtMillis = existing?.completedAtMillis,
-                            isDeleted = false,
-                            deletedAtMillis = null,
-                            createdAtMillis = existing?.createdAtMillis ?: now,
-                            lastModifiedMillis = now
-                        )
-                        val savedId = if (existing == null) {
+                        val savedId = if (entity.id == 0L) {
                             dao.insertReminder(entity)
                         } else {
                             dao.updateReminder(entity)
-                            existing.id
+                            entity.id
                         }
                         val saved = entity.copy(id = savedId)
-                        if (!saved.isCompleted && saved.triggerTimeMillis != null) {
+                        if (!saved.isCompleted && !saved.isDeleted && saved.triggerTimeMillis != null) {
                             AlarmScheduler.scheduleReminder(context, saved)
                         } else {
                             AlarmScheduler.cancelReminder(context, saved.id)
                         }
                         ReminderWidgetProvider.notifyAllWidgets(context)
                         withContext(Dispatchers.Main) {
-                            currentScreen = previousScreenBeforeEdit
+                            currentScreen = if (cameFromDetail && activeDetailId != null) AppScreen.DETAIL else AppScreen.HOME
                         }
                     }
                 }
@@ -684,8 +751,7 @@ private fun MyReminderApp(
         }
 
         AppScreen.DETAIL -> {
-            val allKnown = activeReminders + completedReminders + deletedReminders
-            val reminder = allKnown.firstOrNull { it.id == detailReminderId }
+            val reminder = (activeReminders + completedReminders + deletedReminders).firstOrNull { it.id == activeDetailId }
             if (reminder == null) {
                 LaunchedEffect(Unit) { currentScreen = AppScreen.HOME }
             } else {
@@ -694,17 +760,39 @@ private fun MyReminderApp(
                     reminder = reminder,
                     category = category,
                     converters = converters,
-                    onBack = { currentScreen = AppScreen.HOME },
-                    onEdit = { openEditorForExisting(reminder, AppScreen.DETAIL) },
-                    onToggleComplete = {
+                    onBack = {
+                        activeDetailId = null
+                        currentScreen = AppScreen.HOME
+                    },
+                    onEdit = {
+                        openEditorForExisting(reminder, fromDetail = true)
+                    },
+                    onDelete = {
+                        val now = System.currentTimeMillis()
+                        val recycled = reminder.copy(
+                            isDeleted = true,
+                            deletedAtMillis = now,
+                            lastModifiedMillis = now
+                        )
                         scope.launch(Dispatchers.IO) {
-                            val now = System.currentTimeMillis()
-                            val nextCompleted = !reminder.isCompleted
-                            val updated = reminder.copy(
-                                isCompleted = nextCompleted,
-                                completedAtMillis = if (nextCompleted) now else null,
-                                lastModifiedMillis = now
-                            )
+                            dao.updateReminder(recycled)
+                            AlarmScheduler.cancelReminder(context, recycled.id)
+                            ReminderWidgetProvider.notifyAllWidgets(context)
+                            withContext(Dispatchers.Main) {
+                                activeDetailId = null
+                                currentScreen = AppScreen.HOME
+                            }
+                        }
+                    },
+                    onToggleComplete = {
+                        val now = System.currentTimeMillis()
+                        val nextCompleted = !reminder.isCompleted
+                        val updated = reminder.copy(
+                            isCompleted = nextCompleted,
+                            completedAtMillis = if (nextCompleted) now else null,
+                            lastModifiedMillis = now
+                        )
+                        scope.launch(Dispatchers.IO) {
                             dao.updateReminder(updated)
                             if (nextCompleted) {
                                 AlarmScheduler.cancelReminder(context, updated.id)
@@ -714,126 +802,52 @@ private fun MyReminderApp(
                             ReminderWidgetProvider.notifyAllWidgets(context)
                         }
                     },
-                    onToggleChecklistItem = { index ->
+                    onToggleChecklistItem = { itemIndex ->
+                        val list = converters.jsonToChecklist(reminder.checklistJson)
+                        val updatedList = list.mapIndexed { idx, item ->
+                            if (idx == itemIndex) item.copy(isChecked = !item.isChecked) else item
+                        }
+                        val updated = reminder.copy(
+                            checklistJson = converters.checklistToJson(updatedList),
+                            lastModifiedMillis = System.currentTimeMillis()
+                        )
                         scope.launch(Dispatchers.IO) {
-                            val list = converters.jsonToChecklist(reminder.checklistJson)
-                            val updatedList = list.mapIndexed { idx, item ->
-                                if (idx == index) item.copy(isChecked = !item.isChecked) else item
-                            }
-                            val updated = reminder.copy(
-                                checklistJson = converters.checklistToJson(updatedList),
-                                lastModifiedMillis = System.currentTimeMillis()
-                            )
                             dao.updateReminder(updated)
                             ReminderWidgetProvider.notifyAllWidgets(context)
                         }
                     },
                     onRescheduleMillis = { newMillis ->
+                        val updated = reminder.copy(
+                            triggerTimeMillis = newMillis,
+                            isAllDay = false,
+                            isCompleted = false,
+                            completedAtMillis = null,
+                            lastModifiedMillis = System.currentTimeMillis()
+                        )
                         scope.launch(Dispatchers.IO) {
-                            val now = System.currentTimeMillis()
-                            val updated = reminder.copy(
-                                triggerTimeMillis = newMillis,
-                                isAllDay = false,
-                                isCompleted = false,
-                                completedAtMillis = null,
-                                lastModifiedMillis = now
-                            )
                             dao.updateReminder(updated)
                             AlarmScheduler.scheduleReminder(context, updated)
                             ReminderWidgetProvider.notifyAllWidgets(context)
                         }
                     },
-                    onDelete = {
-                        scope.launch(Dispatchers.IO) {
-                            val now = System.currentTimeMillis()
-                            val updated = reminder.copy(
-                                isDeleted = true,
-                                deletedAtMillis = now,
-                                lastModifiedMillis = now
-                            )
-                            dao.updateReminder(updated)
-                            AlarmScheduler.cancelReminder(context, updated.id)
-                            ReminderWidgetProvider.notifyAllWidgets(context)
-                            withContext(Dispatchers.Main) {
-                                currentScreen = AppScreen.HOME
+                    onShare = {
+                        val shareText = buildString {
+                            append(reminder.title)
+                            reminder.triggerTimeMillis?.let {
+                                val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
+                                append(" — ")
+                                append(fmt.format(Date(it)))
                             }
                         }
-                    },
-                    onShare = {
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, reminder.title)
-                            putExtra(Intent.EXTRA_TEXT, reminder.title)
+                            putExtra(Intent.EXTRA_TEXT, shareText)
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share reminder"))
+                        context.startActivity(Intent.createChooser(sendIntent, "Share reminder"))
                     }
                 )
             }
         }
-    }
-
-    if (showSettingsDialog) {
-        SettingsAndSoundDialog(
-            onDismiss = {
-                AlertPreferences.stopTestAlert()
-                showSettingsDialog = false
-            },
-            onRetentionChanged = {
-                scope.launch(Dispatchers.IO) {
-                    runRetentionCleanup(context, dao)
-                }
-            }
-        )
-    }
-
-    if (showAboutDialog) {
-        val features = listOf(
-            "Version: ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-            "Package: ${BuildConfig.APPLICATION_ID}",
-            "• Automatic System Dark & Light mode",
-            "• Galaxy Watch 9 alerts & Do Not Disturb respect",
-            "• Custom ringtone, vibration & 8s watch pulse toggle",
-            "• Custom repeat rules (weekly, monthly, yearly & duration)",
-            "• Swipe-left & press-and-hold Recycle bin with auto-delete",
-            "• Voice dictation, Screenshot OCR import & JSON backup",
-            "• Home screen widget with custom accent colors & Quick Add"
-        ).joinToString(Character.toString(10.toChar()))
-
-        AlertDialog(
-            onDismissRequest = { showAboutDialog = false },
-            title = { Text("About MyReminder") },
-            text = { Text(features, fontSize = 14.sp, lineHeight = 20.sp) },
-            confirmButton = {
-                TextButton(onClick = { showAboutDialog = false }) {
-                    Text("Close", color = AccentBlue, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
-    }
-
-    if (showEmptyRecycleDialog) {
-        AlertDialog(
-            onDismissRequest = { showEmptyRecycleDialog = false },
-            title = { Text("Empty Recycle?") },
-            text = { Text("Permanently delete all ${deletedReminders.size} items in Recycle? This cannot be undone.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            dao.emptyRecycleBin()
-                        }
-                        showEmptyRecycleDialog = false
-                    }
-                ) {
-                    Text("Empty", color = PastTimeOrange, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEmptyRecycleDialog = false }) {
-                    Text("Cancel", color = TextSecondary)
-                }
-            }
-        )
     }
 
     if (showImportDialog) {
@@ -842,11 +856,17 @@ private fun MyReminderApp(
         }
         AlertDialog(
             onDismissRequest = { showImportDialog = false },
-            title = { Text("Import ${selectedIndices.size} Reminders") },
+            containerColor = CardWhite,
+            title = { Text("Import ${importedCandidates.size} detected reminders?", color = TextPrimary) },
             text = {
-                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(importedCandidates.indices.toList()) { idx ->
-                        val item = importedCandidates[idx]
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    importedCandidates.forEachIndexed { idx, item ->
                         val checked = idx in selectedIndices
                         Row(
                             modifier = Modifier
@@ -854,18 +874,21 @@ private fun MyReminderApp(
                                 .clickable {
                                     if (checked) selectedIndices.remove(idx) else selectedIndices.add(idx)
                                 }
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
                                 checked = checked,
                                 onCheckedChange = {
-                                    if (checked) selectedIndices.remove(idx) else selectedIndices.add(idx)
+                                    if (it) {
+                                        if (idx !in selectedIndices) selectedIndices.add(idx)
+                                    } else {
+                                        selectedIndices.remove(idx)
+                                    }
                                 }
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                Text(item.title, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                                 item.triggerTimeMillis?.let { millis ->
                                     val fmt = SimpleDateFormat("EEE, MMM d, yyyy h:mm a", Locale.getDefault())
                                     Text(fmt.format(Date(millis)), fontSize = 12.sp, color = AccentBlue)
@@ -885,16 +908,17 @@ private fun MyReminderApp(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val toImport = selectedIndices.sorted().map { importedCandidates[it] }
-                        val defaultCat = selectedCategoryId ?: (categories.firstOrNull()?.id ?: 1L)
+                        val toSave = selectedIndices.sorted().mapNotNull { importedCandidates.getOrNull(it) }
+                        showImportDialog = false
                         scope.launch(Dispatchers.IO) {
                             val now = System.currentTimeMillis()
-                            toImport.forEach { item ->
+                            toSave.forEach { item ->
                                 val entity = ReminderEntity(
                                     title = item.title,
                                     triggerTimeMillis = item.triggerTimeMillis,
-                                    categoryId = defaultCat,
-                                    alertStrength = AlertStrength.STRONG.name,
+                                    isAllDay = false,
+                                    categoryId = selectedCategoryId ?: 1L,
+                                    alertStrength = AlertStrength.STRONG,
                                     repeatRuleJson = converters.repeatRuleToJson(item.repeatRule),
                                     createdAtMillis = now,
                                     lastModifiedMillis = now
@@ -907,13 +931,12 @@ private fun MyReminderApp(
                             }
                             ReminderWidgetProvider.notifyAllWidgets(context)
                             withContext(Dispatchers.Main) {
-                                showImportDialog = false
-                                Toast.makeText(context, "Imported ${toImport.size} reminders", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Imported ${toSave.size} reminders", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
                 ) {
-                    Text("Import", color = AccentBlue, fontWeight = FontWeight.Bold)
+                    Text("Import (${selectedIndices.size})", color = AccentBlue, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -923,142 +946,111 @@ private fun MyReminderApp(
             }
         )
     }
-}
 
-@Composable
-private fun SettingsAndSoundDialog(
-    onDismiss: () -> Unit,
-    onRetentionChanged: () -> Unit
-) {
-    val context = LocalContext.current
-    var ringtoneTitle by remember { mutableStateOf(AlertPreferences.getRingtoneTitle(context)) }
-    var selectedVibIdx by remember { mutableIntStateOf(AlertPreferences.getVibrationIndex(context)) }
-    var watchPulse by remember { mutableStateOf(AlertPreferences.isWatchPulseEnabled(context)) }
-    var completedDays by remember { mutableIntStateOf(AlertPreferences.getCompletedRetentionDays(context)) }
-    var recycleDays by remember { mutableIntStateOf(AlertPreferences.getRecycleRetentionDays(context)) }
-    var widgetThemeKey by remember { mutableStateOf(AlertPreferences.getWidgetThemeKey(context)) }
-    var isTesting by remember { mutableStateOf(false) }
-
-    val ringtonePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
-            }
-            AlertPreferences.setRingtoneUri(context, pickedUri)
-            ringtoneTitle = AlertPreferences.getRingtoneTitle(context)
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Settings & sound") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Column {
-                    Text("Alarm ringtone", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = {
-                            val currentUri = AlertPreferences.getRingtoneUri(context)
-                            val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Select Reminder Ringtone")
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, currentUri)
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+    if (showSettingsDialog) {
+        val retentionOptions = listOf(7 to "7d", 14 to "14d", 30 to "30d", 60 to "60d", 90 to "90d", 0 to "Never")
+        AlertDialog(
+            onDismissRequest = {
+                AlertPreferences.stopTestAlert()
+                showSettingsDialog = false
+            },
+            containerColor = CardWhite,
+            title = { Text("Settings & Sound", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 440.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Select Reminder Sound")
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, AlertPreferences.getRingtoneUri(context))
+                                }
+                                ringtonePickerLauncher.launch(intent)
                             }
-                            ringtonePickerLauncher.launch(intent)
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(ringtoneTitle, maxLines = 1)
+                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = AccentBlue)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Alarm Ringtone", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text(ringtoneTitle, fontSize = 13.sp, color = TextSecondary)
+                        }
                     }
-                }
 
-                Column {
-                    Text("Vibration pattern", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Vibration, contentDescription = null, tint = AccentBlue)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Vibration Pattern", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    }
+
                     AlertPreferences.VIBRATION_LABELS.forEachIndexed { idx, label ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    selectedVibIdx = idx
+                                    vibrationIndex = idx
                                     AlertPreferences.setVibrationIndex(context, idx)
                                 }
-                                .padding(vertical = 4.dp),
+                                .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = selectedVibIdx == idx,
+                                selected = vibrationIndex == idx,
                                 onClick = {
-                                    selectedVibIdx = idx
+                                    vibrationIndex = idx
                                     AlertPreferences.setVibrationIndex(context, idx)
                                 }
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(label, fontSize = 14.sp)
+                            Text(label, color = TextPrimary, fontSize = 14.sp)
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Remind every 8 seconds on Watch", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text("Re-alerts Galaxy Watch until dismissed", fontSize = 12.sp, color = TextSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Remind Every 8s on Watch", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text("Re-alerts Galaxy Watch until dismissed", fontSize = 12.sp, color = TextSecondary)
+                        }
+                        Switch(
+                            checked = watchPulseEnabled,
+                            onCheckedChange = {
+                                watchPulseEnabled = it
+                                AlertPreferences.setWatchPulseEnabled(context, it)
+                            }
+                        )
                     }
-                    Switch(
-                        checked = watchPulse,
-                        onCheckedChange = {
-                            watchPulse = it
-                            AlertPreferences.setWatchPulseEnabled(context, it)
-                        }
-                    )
-                }
 
-                Button(
-                    onClick = {
-                        if (isTesting) {
-                            AlertPreferences.stopTestAlert()
-                            isTesting = false
-                        } else {
-                            AlertPreferences.playTestAlert(context)
-                            isTesting = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(if (isTesting) "Stop sound & vibration test" else "Test ringtone & vibration")
-                }
+                    OutlinedButton(
+                        onClick = { AlertPreferences.playTestAlert(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Test Ringtone & Vibration (3s)", color = AccentBlue)
+                    }
 
-                HorizontalDivider(color = DividerGray)
+                    HorizontalDivider(color = DividerGray)
 
-                Column {
-                    Text("Widget accent color", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Widget Accent Color", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         WidgetColorTheme.entries.forEach { theme ->
-                            val isSelected = theme.key() == widgetThemeKey
+                            val isSelected = widgetThemeKey == theme.key()
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
@@ -1087,138 +1079,114 @@ private fun SettingsAndSoundDialog(
                             }
                         }
                     }
-                }
 
-                HorizontalDivider(color = DividerGray)
+                    HorizontalDivider(color = DividerGray)
 
-                val dayOptions = listOf(7, 14, 30, 60, 90, 0)
-                Column {
-                    Text("Auto-delete Completed reminders", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("Auto-delete Completed Reminders After", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        dayOptions.forEach { days ->
-                            val label = if (days == 0) "Never" else "${days}d"
+                        retentionOptions.forEach { (days, label) ->
                             FilterChip(
-                                selected = completedDays == days,
+                                selected = completedRetentionDays == days,
                                 onClick = {
-                                    completedDays = days
+                                    completedRetentionDays = days
                                     AlertPreferences.setCompletedRetentionDays(context, days)
-                                    onRetentionChanged()
                                 },
-                                label = { Text(label, fontSize = 12.sp) }
+                                label = { Text(label, fontSize = 11.sp) }
                             )
                         }
                     }
-                }
 
-                Column {
-                    Text("Auto-delete Recycle items", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("Auto-purge Recycle Bin After", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        dayOptions.forEach { days ->
-                            val label = if (days == 0) "Never" else "${days}d"
+                        retentionOptions.forEach { (days, label) ->
                             FilterChip(
-                                selected = recycleDays == days,
+                                selected = recycleRetentionDays == days,
                                 onClick = {
-                                    recycleDays = days
+                                    recycleRetentionDays = days
                                     AlertPreferences.setRecycleRetentionDays(context, days)
-                                    onRetentionChanged()
                                 },
-                                label = { Text(label, fontSize = 12.sp) }
+                                label = { Text(label, fontSize = 11.sp) }
                             )
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done", color = AccentBlue, fontWeight = FontWeight.Bold)
-            }
-        }
-    )
-}
-
-class FullScreenAlertActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-        }
-        val reminderId = intent.getLongExtra(AlarmScheduler.EXTRA_REMINDER_ID, -1L)
-        val title = intent.getStringExtra(AlarmScheduler.EXTRA_TITLE) ?: "Reminder"
-        val place = intent.getStringExtra(AlarmScheduler.EXTRA_PLACE).orEmpty()
-
-        AlertPreferences.playTestAlert(this)
-
-        setContent {
-            MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF10131A)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text("MyReminder", color = AccentBlue, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                        if (place.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(place, color = Color(0xFF9CA3AF), fontSize = 16.sp)
-                        }
-                        Spacer(modifier = Modifier.height(48.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    AlertPreferences.stopTestAlert()
-                                    val snoozeIntent = Intent(this@FullScreenAlertActivity, AlarmReceiver::class.java).apply {
-                                        action = AlarmScheduler.ACTION_SNOOZE
-                                        putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminderId)
-                                        putExtra(AlarmScheduler.EXTRA_TITLE, title)
-                                    }
-                                    sendBroadcast(snoozeIntent)
-                                    finish()
-                                },
-                                modifier = Modifier.weight(1f).height(54.dp)
-                            ) {
-                                Text("Snooze 10m", color = Color.White, fontSize = 16.sp)
-                            }
-                            Button(
-                                onClick = {
-                                    AlertPreferences.stopTestAlert()
-                                    val dismissIntent = Intent(this@FullScreenAlertActivity, AlarmReceiver::class.java).apply {
-                                        action = AlarmScheduler.ACTION_DISMISS
-                                        putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminderId)
-                                    }
-                                    sendBroadcast(dismissIntent)
-                                    finish()
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
-                                modifier = Modifier.weight(1f).height(54.dp)
-                            ) {
-                                Text("Dismiss", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        AlertPreferences.stopTestAlert()
+                        showSettingsDialog = false
                     }
+                ) {
+                    Text("Done", color = AccentBlue, fontWeight = FontWeight.Bold)
                 }
             }
-        }
+        )
     }
 
-    override fun onDestroy() {
-        AlertPreferences.stopTestAlert()
-        super.onDestroy()
+    if (showEmptyRecycleConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyRecycleConfirm = false },
+            containerColor = CardWhite,
+            title = { Text("Empty Recycle?", color = TextPrimary) },
+            text = { Text("Permanently delete all ${deletedReminders.size} items in Recycle?", color = TextSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEmptyRecycleConfirm = false
+                        scope.launch(Dispatchers.IO) {
+                            dao.emptyRecycleBin()
+                        }
+                    }
+                ) {
+                    Text("Delete Forever", color = PastTimeOrange, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyRecycleConfirm = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showAboutDialog) {
+        val newline = Character.toString(10.toChar())
+        val aboutDetails = listOf(
+            "Version: ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+            "Package: ${BuildConfig.APPLICATION_ID}",
+            "",
+            "Includes:",
+            "- Galaxy Watch 9 continuous pulse & DND respect",
+            "- Custom ringtone & vibration pattern picker",
+            "- Weekly, Monthly & Yearly advanced repeat rules",
+            "- Voice dictation & Screenshot OCR import",
+            "- Recycle Bin with configurable auto-purge",
+            "- Home Screen Widget with + Quick Add"
+        ).joinToString(newline)
+
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            containerColor = CardWhite,
+            title = { Text("About MyReminder", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = aboutDetails,
+                    color = TextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) {
+                    Text("Close", color = AccentBlue, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
