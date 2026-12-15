@@ -330,8 +330,7 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No reminders here yet.
-Type below or tap an icon to add one.",
+                            text = "No reminders here yet. Type below or tap an icon to add one.",
                             color = TextSecondary,
                             fontSize = 15.sp
                         )
