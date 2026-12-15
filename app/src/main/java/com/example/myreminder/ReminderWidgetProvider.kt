@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import kotlinx.coroutines.runBlocking
@@ -16,20 +17,22 @@ import java.util.Date
 import java.util.Locale
 
 enum class WidgetColorTheme(
-    val id: Int,
     val label: String,
-    val headerHex: String,
-    val accentHex: String
+    val headerColorInt: Int,
+    val accentColorInt: Int
 ) {
-    BLUE(0, "Classic Blue", "#2962FF", "#2962FF"),
-    GREEN(1, "Emerald Green", "#00796B", "#00796B"),
-    ORANGE(2, "Sunset Orange", "#E65100", "#E65100"),
-    PURPLE(3, "Royal Purple", "#6A1B9A", "#6A1B9A"),
-    CHARCOAL(4, "Charcoal Slate", "#37474F", "#455A64");
+    BLUE("Classic Blue", Color.parseColor("#1A73E8"), Color.parseColor("#1A73E8")),
+    GREEN("Emerald Green", Color.parseColor("#188038"), Color.parseColor("#188038")),
+    ORANGE("Sunset Orange", Color.parseColor("#E8710A"), Color.parseColor("#E8710A")),
+    PURPLE("Royal Purple", Color.parseColor("#7627BB"), Color.parseColor("#7627BB")),
+    CHARCOAL("Charcoal Slate", Color.parseColor("#3C4043"), Color.parseColor("#5F6368"));
+
+    fun key(): String = name
 
     companion object {
-        fun fromId(id: Int): WidgetColorTheme =
-            entries.firstOrNull { it.id == id } ?: BLUE
+        fun fromKey(key: String?): WidgetColorTheme {
+            return entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: BLUE
+        }
     }
 }
 
@@ -43,40 +46,33 @@ class ReminderWidgetProvider : AppWidgetProvider() {
         for (appWidgetId in appWidgetIds) {
             updateAppWidget(context, appWidgetManager, appWidgetId)
         }
-        super.onUpdate(context, appWidgetManager, appWidgetIds)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_REFRESH_WIDGETS ||
+            intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE
+        ) {
+            notifyAllWidgets(context)
+        }
     }
 
     companion object {
         const val EXTRA_WIDGET_ACTION = "extra_widget_action"
-        const val ACTION_QUICK_ADD = "action_quick_add"
-        const val ACTION_OPEN_DETAIL = "action_open_detail"
+        const val ACTION_QUICK_ADD = "com.example.myreminder.ACTION_QUICK_ADD"
+        const val ACTION_OPEN_DETAIL = "com.example.myreminder.ACTION_OPEN_DETAIL"
         const val EXTRA_REMINDER_ID = "extra_reminder_id"
-
-        private const val PREFS_NAME = "myreminder_widget_prefs"
-        private const val KEY_THEME_ID = "widget_theme_id"
-
-        fun getWidgetTheme(context: Context): WidgetColorTheme {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return WidgetColorTheme.fromId(prefs.getInt(KEY_THEME_ID, 0))
-        }
-
-        fun setWidgetTheme(context: Context, themeId: Int) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putInt(KEY_THEME_ID, themeId)
-                .apply()
-            notifyAllWidgets(context)
-        }
+        private const val ACTION_REFRESH_WIDGETS = "com.example.myreminder.ACTION_REFRESH_WIDGETS"
 
         fun notifyAllWidgets(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val component = ComponentName(context, ReminderWidgetProvider::class.java)
-            val ids = manager.getAppWidgetIds(component)
-            if (ids.isNotEmpty()) {
-                for (id in ids) {
-                    updateAppWidget(context, manager, id)
+            val appWidgetManager = AppWidgetManager.getInstance(context)
+            val componentName = ComponentName(context, ReminderWidgetProvider::class.java)
+            val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
+            if (appWidgetIds.isNotEmpty()) {
+                appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_list_view)
+                for (id in appWidgetIds) {
+                    updateAppWidget(context, appWidgetManager, id)
                 }
-                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
             }
         }
 
@@ -85,40 +81,38 @@ class ReminderWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int
         ) {
-            val theme = getWidgetTheme(context)
-            val accentColor = Color.parseColor(theme.accentHex)
+            val theme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
             val views = RemoteViews(context.packageName, R.layout.widget_reminder)
 
-            views.setTextViewText(R.id.widget_title, "MyReminder")
-            views.setTextColor(R.id.widget_title, accentColor)
-            views.setTextColor(R.id.widget_quick_add_btn, accentColor)
+            views.setInt(R.id.widget_title, "setTextColor", theme.headerColorInt)
+            views.setInt(R.id.widget_quick_add_btn, "setTextColor", theme.accentColorInt)
 
-            // Header / Title opens app normally
+            // Open main app when tapping title
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            val openAppPending = PendingIntent.getActivity(
+            val openAppPendingIntent = PendingIntent.getActivity(
                 context,
-                appWidgetId * 10 + 1,
+                100 + appWidgetId,
                 openAppIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(R.id.widget_title, openAppPending)
+            views.setOnClickPendingIntent(R.id.widget_title, openAppPendingIntent)
 
-            // + Quick Add button opens app directly to Quick Add bar
+            // Quick Add button intent
             val quickAddIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_WIDGET_ACTION, ACTION_QUICK_ADD)
             }
-            val quickAddPending = PendingIntent.getActivity(
+            val quickAddPendingIntent = PendingIntent.getActivity(
                 context,
-                appWidgetId * 10 + 2,
+                200 + appWidgetId,
                 quickAddIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(R.id.widget_quick_add_btn, quickAddPending)
+            views.setOnClickPendingIntent(R.id.widget_quick_add_btn, quickAddPendingIntent)
 
-            // RemoteViewsService for the scrollable reminders list
+            // RemoteViewsService adapter for scrollable list
             val serviceIntent = Intent(context, ReminderWidgetService::class.java).apply {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                 data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
@@ -126,18 +120,18 @@ class ReminderWidgetProvider : AppWidgetProvider() {
             views.setRemoteAdapter(R.id.widget_list_view, serviceIntent)
             views.setEmptyView(R.id.widget_list_view, R.id.widget_empty_text)
 
-            // Row click template to open reminder detail
+            // Item click template to open reminder detail
             val itemClickIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_WIDGET_ACTION, ACTION_OPEN_DETAIL)
             }
-            val itemClickPending = PendingIntent.getActivity(
+            val itemClickPendingIntent = PendingIntent.getActivity(
                 context,
-                appWidgetId * 10 + 3,
+                300 + appWidgetId,
                 itemClickIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
             )
-            views.setPendingIntentTemplate(R.id.widget_list_view, itemClickPending)
+            views.setPendingIntentTemplate(R.id.widget_list_view, itemClickPendingIntent)
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
@@ -150,16 +144,22 @@ class ReminderWidgetService : RemoteViewsService() {
     }
 }
 
-class ReminderRemoteViewsFactory(
+private class ReminderRemoteViewsFactory(
     private val context: Context
 ) : RemoteViewsService.RemoteViewsFactory {
 
     private var reminders: List<ReminderEntity> = emptyList()
-    private val dateFmt = SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault())
+    private val dateFormat = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
 
-    override fun onCreate() {}
+    override fun onCreate() {
+        loadReminders()
+    }
 
     override fun onDataSetChanged() {
+        loadReminders()
+    }
+
+    private fun loadReminders() {
         reminders = try {
             runBlocking {
                 ReminderDatabase.getInstance(context).reminderDao().getActiveRemindersSync()
@@ -177,27 +177,44 @@ class ReminderRemoteViewsFactory(
 
     override fun getViewAt(position: Int): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_reminder_item)
-        if (position !in reminders.indices) return views
+        if (position < 0 || position >= reminders.size) return views
 
         val item = reminders[position]
-        val theme = ReminderWidgetProvider.getWidgetTheme(context)
-        val accentColor = Color.parseColor(theme.accentHex)
+        val theme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
+        val now = System.currentTimeMillis()
 
-        views.setTextViewText(R.id.widget_item_title, item.title.ifBlank { "Untitled reminder" })
-        val timeText = item.triggerTimeMillis?.let { dateFmt.format(Date(it)) } ?: "No due date"
-        views.setTextViewText(R.id.widget_item_time, timeText)
-        views.setTextColor(R.id.widget_item_time, accentColor)
+        views.setTextViewText(R.id.widget_item_title, item.title)
+
+        val trigger = item.triggerAtMillis
+        if (trigger != null && trigger > 0L) {
+            views.setViewVisibility(R.id.widget_item_time, View.VISIBLE)
+            views.setTextViewText(R.id.widget_item_time, dateFormat.format(Date(trigger)))
+            val timeColor = if (trigger < now) {
+                Color.parseColor("#E65100")
+            } else {
+                theme.accentColorInt
+            }
+            views.setTextColor(R.id.widget_item_time, timeColor)
+        } else {
+            views.setViewVisibility(R.id.widget_item_time, View.GONE)
+        }
 
         val fillInIntent = Intent().apply {
-            putExtra(EXTRA_WIDGET_ACTION, ACTION_OPEN_DETAIL)
-            putExtra(EXTRA_REMINDER_ID, item.id)
+            putExtra(ReminderWidgetProvider.EXTRA_WIDGET_ACTION, ReminderWidgetProvider.ACTION_OPEN_DETAIL)
+            putExtra(ReminderWidgetProvider.EXTRA_REMINDER_ID, item.id)
         }
         views.setOnClickFillInIntent(R.id.widget_item_root, fillInIntent)
+
         return views
     }
 
     override fun getLoadingView(): RemoteViews? = null
+
     override fun getViewTypeCount(): Int = 1
-    override fun getItemId(position: Int): Long = reminders.getOrNull(position)?.id ?: position.toLong()
+
+    override fun getItemId(position: Int): Long {
+        return reminders.getOrNull(position)?.id ?: position.toLong()
+    }
+
     override fun hasStableIds(): Boolean = true
 }
