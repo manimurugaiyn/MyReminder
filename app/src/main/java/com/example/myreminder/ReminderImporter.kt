@@ -20,6 +20,21 @@ data class ImportedReminderCandidate(
 
 object ReminderImporter {
 
+    private val MONTH_MAP = mapOf(
+        "jan" to Calendar.JANUARY, "january" to Calendar.JANUARY,
+        "feb" to Calendar.FEBRUARY, "february" to Calendar.FEBRUARY,
+        "mar" to Calendar.MARCH, "march" to Calendar.MARCH,
+        "apr" to Calendar.APRIL, "april" to Calendar.APRIL,
+        "may" to Calendar.MAY,
+        "jun" to Calendar.JUNE, "june" to Calendar.JUNE,
+        "jul" to Calendar.JULY, "july" to Calendar.JULY,
+        "aug" to Calendar.AUGUST, "august" to Calendar.AUGUST,
+        "sep" to Calendar.SEPTEMBER, "sept" to Calendar.SEPTEMBER, "september" to Calendar.SEPTEMBER,
+        "oct" to Calendar.OCTOBER, "october" to Calendar.OCTOBER,
+        "nov" to Calendar.NOVEMBER, "november" to Calendar.NOVEMBER,
+        "dec" to Calendar.DECEMBER, "december" to Calendar.DECEMBER
+    )
+
     fun parseVoiceInput(rawText: String): Pair<String, Long?> {
         val cleaned = rawText.trim()
         if (cleaned.isBlank()) return "" to null
@@ -98,25 +113,159 @@ object ReminderImporter {
 
         for (uri in uris) {
             val rawText = recognizeTextFromUri(context, recognizer, uri)
-            val lines = rawText.lines()
-                .map { it.trim() }
-                .filter { isLikelyReminderLine(it) }
+            val lines = rawText.lines().map { cleanOcrLine(it) }.filter { it.isNotBlank() }
+
+            var pendingTitle: String? = null
+            var pendingTimeMillis: Long? = null
+
+            fun flushPending() {
+                val title = pendingTitle?.trim()
+                if (!title.isNullOrBlank() && title.length >= 2) {
+                    val key = title.lowercase(Locale.getDefault())
+                    if (seenTitles.add(key)) {
+                        candidates.add(
+                            ImportedReminderCandidate(
+                                title = title,
+                                triggerTimeMillis = pendingTimeMillis,
+                                isSelected = true
+                            )
+                        )
+                    }
+                }
+                pendingTitle = null
+                pendingTimeMillis = null
+            }
 
             for (line in lines) {
-                val (parsedTitle, parsedTime) = parseVoiceInput(line)
-                val key = parsedTitle.lowercase(Locale.getDefault())
-                if (parsedTitle.length >= 2 && seenTitles.add(key)) {
-                    candidates.add(
-                        ImportedReminderCandidate(
-                            title = parsedTitle,
-                            triggerTimeMillis = parsedTime,
-                            isSelected = true
-                        )
-                    )
+                if (isNoiseOrSectionHeader(line)) {
+                    flushPending()
+                    continue
                 }
+
+                if (isRepeatOrCategoryLine(line)) {
+                    continue
+                }
+
+                val parsedDateMillis = parseSamsungReminderDateLine(line)
+                if (parsedDateMillis != null) {
+                    if (pendingTitle != null) {
+                        pendingTimeMillis = parsedDateMillis
+                        flushPending()
+                    }
+                    continue
+                }
+
+                if (pendingTitle != null) {
+                    flushPending()
+                }
+                pendingTitle = line
             }
+            flushPending()
         }
         return candidates
+    }
+
+    private fun cleanOcrLine(raw: String): String {
+        return raw
+            .replace(Regex("^[○◯oO0•\\-*]+\\s+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun isNoiseOrSectionHeader(line: String): Boolean {
+        if (line.length < 2 || line.length > 140) return true
+        val lower = line.lowercase(Locale.getDefault()).trim()
+
+        val exactNoise = setOf(
+            "reminders", "my reminders", "today", "scheduled", "all", "completed",
+            "flagged", "search", "edit", "done", "cancel", "save", "add reminder",
+            "+ add reminder", "new reminder", "no reminders", "earlier", "upcoming",
+            "overdue", "past", "later", "someday"
+        )
+        if (lower in exactNoise) return true
+
+        if (Regex("^(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)(\\s+\\d{4})?$").matches(lower)) {
+            return true
+        }
+
+        if (Regex("^\\d{1,2}:\\d{2}(\\s*[ap]\\.?m\\.?)?$").matches(lower)) return true
+        if (Regex("^\\d{1,3}%$").matches(lower)) return true
+        if (Regex("^[\\W\\d_]+$").matches(lower)) return true
+
+        return false
+    }
+
+    private fun isRepeatOrCategoryLine(line: String): Boolean {
+        val lower = line.lowercase(Locale.getDefault()).trim()
+        if (lower.startsWith("every ")) return true
+        if (lower.startsWith("repeats ")) return true
+        if (lower == "my reminders" || lower == "family" || lower == "tasks" || lower == "doctors appointment") {
+            return true
+        }
+        return false
+    }
+
+    private fun parseSamsungReminderDateLine(line: String): Long? {
+        val lower = line.lowercase(Locale.getDefault()).trim()
+
+        val timeRegex = Regex("(\\d{1,2}):(\\d{2})\\s*(a\\.?m\\.?|p\\.?m\\.?)")
+        val timeMatch = timeRegex.find(lower)
+        var hour = 9
+        var minute = 0
+        if (timeMatch != null) {
+            hour = timeMatch.groupValues[1].toIntOrNull() ?: 9
+            minute = timeMatch.groupValues[2].toIntOrNull() ?: 0
+            val ampm = timeMatch.groupValues[3].replace(".", "")
+            if (ampm == "pm" && hour in 1..11) hour += 12
+            if (ampm == "am" && hour == 12) hour = 0
+        }
+
+        val now = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+        if (lower.startsWith("tomorrow")) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+            return cal.timeInMillis
+        }
+
+        if (lower.startsWith("today")) {
+            return cal.timeInMillis
+        }
+
+        val dateRegex = Regex("(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*,?\\s+)?([a-z]{3,9})\\s+(\\d{1,2})(?:,?\\s+(\\d{4}))?")
+        val dateMatch = dateRegex.find(lower)
+        if (dateMatch != null) {
+            val monthStr = dateMatch.groupValues[1]
+            val month = MONTH_MAP[monthStr] ?: return null
+            val day = dateMatch.groupValues[2].toIntOrNull() ?: return null
+            val explicitYear = dateMatch.groupValues[3].toIntOrNull()
+
+            cal.set(Calendar.MONTH, month)
+            cal.set(Calendar.DAY_OF_MONTH, day.coerceIn(1, 31))
+            if (explicitYear != null) {
+                cal.set(Calendar.YEAR, explicitYear)
+            } else {
+                cal.set(Calendar.YEAR, now.get(Calendar.YEAR))
+                if (cal.timeInMillis < now.timeInMillis - 24 * 60 * 60 * 1000L) {
+                    cal.add(Calendar.YEAR, 1)
+                }
+            }
+            return cal.timeInMillis
+        }
+
+        if (timeMatch != null && lower.length <= 12) {
+            if (cal.timeInMillis <= now.timeInMillis) {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            return cal.timeInMillis
+        }
+
+        return null
     }
 
     private suspend fun recognizeTextFromUri(
@@ -136,23 +285,5 @@ object ReminderImporter {
         } catch (e: Exception) {
             continuation.resume("")
         }
-    }
-
-    private fun isLikelyReminderLine(line: String): Boolean {
-        if (line.length < 3 || line.length > 140) return false
-        val lower = line.lowercase(Locale.getDefault())
-
-        val noiseExact = setOf(
-            "reminders", "my reminders", "today", "scheduled", "all", "completed",
-            "flagged", "search", "edit", "done", "cancel", "save", "add reminder",
-            "new reminder", "no reminders", "earlier", "upcoming", "overdue"
-        )
-        if (lower in noiseExact) return false
-
-        if (Regex("^\\d{1,2}:\\d{2}(\\s*[ap]m)?$").matches(lower)) return false
-        if (Regex("^\\d{1,3}%$").matches(lower)) return false
-        if (Regex("^[\\W\\d_]+$").matches(lower)) return false
-
-        return true
     }
 }
