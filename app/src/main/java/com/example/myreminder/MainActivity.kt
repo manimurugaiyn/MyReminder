@@ -57,6 +57,24 @@ var DividerGray by mutableStateOf(Color(0xFFE5E5EA))
 var PastTimeOrange by mutableStateOf(Color(0xFFE65100))
 val AccentBlue = Color(0xFF2979FF)
 
+fun applyPalette(isDark: Boolean) {
+    if (isDark) {
+        BgGray = Color(0xFF121214)
+        CardWhite = Color(0xFF1E1E22)
+        TextPrimary = Color(0xFFF2F2F7)
+        TextSecondary = Color(0xFFAEAEB2)
+        DividerGray = Color(0xFF2C2C30)
+        PastTimeOrange = Color(0xFFFF8A50)
+    } else {
+        BgGray = Color(0xFFF6F7F9)
+        CardWhite = Color(0xFFFFFFFF)
+        TextPrimary = Color(0xFF1C1C1E)
+        TextSecondary = Color(0xFF6E6E73)
+        DividerGray = Color(0xFFE5E5EA)
+        PastTimeOrange = Color(0xFFE65100)
+    }
+}
+
 data class ImportCandidate(
     val title: String,
     val triggerTimeMillis: Long?,
@@ -104,28 +122,21 @@ class MainActivity : ComponentActivity() {
             permissionLauncher.launch(permsToRequest.toTypedArray())
         }
 
+        // Set the right palette before the first frame so dark mode never flashes light colours
+        val nightMask = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        applyPalette(nightMask == android.content.res.Configuration.UI_MODE_NIGHT_YES)
+
         setContent {
             val isDark = isSystemInDarkTheme()
 
             SideEffect {
+                applyPalette(isDark)
                 if (isDark) {
-                    BgGray = Color(0xFF121214)
-                    CardWhite = Color(0xFF1E1E22)
-                    TextPrimary = Color(0xFFF2F2F7)
-                    TextSecondary = Color(0xFFAEAEB2)
-                    DividerGray = Color(0xFF2C2C30)
-                    PastTimeOrange = Color(0xFFFF8A50)
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
                         navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     )
                 } else {
-                    BgGray = Color(0xFFF6F7F9)
-                    CardWhite = Color(0xFFFFFFFF)
-                    TextPrimary = Color(0xFF1C1C1E)
-                    TextSecondary = Color(0xFF6E6E73)
-                    DividerGray = Color(0xFFE5E5EA)
-                    PastTimeOrange = Color(0xFFE65100)
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.light(
                             android.graphics.Color.TRANSPARENT,
@@ -328,6 +339,29 @@ fun MyReminderRoot(
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    fun startVoiceInput() {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder (e.g., Pay bill tomorrow at 9 AM)")
+            }
+            voiceLauncher.launch(intent)
+        } catch (_: Exception) {
+            Toast.makeText(context, "Speech recognition not available on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Widget mic icon: jump straight into voice input
+    LaunchedEffect(widgetAction) {
+        if (widgetAction == ReminderWidgetProvider.ACTION_VOICE_ADD) {
+            currentScreen = AppScreen.HOME
+            showCompleted = false
+            showRecycle = false
+            onConsumeWidgetAction()
+            startVoiceInput()
         }
     }
 
@@ -670,17 +704,7 @@ fun MyReminderRoot(
                 onExpandToFullEditor = { text, openChecklist, openTime, openPlace, imgUri, catId ->
                     openNewEditor(text, openChecklist, openTime, openPlace, imgUri, catId)
                 },
-                onVoiceInputClick = {
-                    try {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder (e.g., Pay bill tomorrow at 9 AM)")
-                        }
-                        voiceLauncher.launch(intent)
-                    } catch (_: Exception) {
-                        Toast.makeText(context, "Speech recognition not available on this device", Toast.LENGTH_SHORT).show()
-                    }
-                },
+                onVoiceInputClick = { startVoiceInput() },
                 onImportScreenshotsClick = {
                     screenshotImportLauncher.launch("image/*")
                 },

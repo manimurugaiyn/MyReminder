@@ -6,9 +6,11 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import androidx.core.graphics.ColorUtils
 import kotlinx.coroutines.runBlocking
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -49,8 +51,18 @@ class ReminderWidgetProvider : AppWidgetProvider() {
     companion object {
         const val EXTRA_WIDGET_ACTION = "extra_widget_action"
         const val ACTION_QUICK_ADD = "action_quick_add"
+        const val ACTION_VOICE_ADD = "action_voice_add"
         const val ACTION_OPEN_DETAIL = "action_open_detail"
         const val EXTRA_REMINDER_ID = "extra_reminder_id"
+
+        fun isNight(context: Context): Boolean {
+            val mask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            return mask == Configuration.UI_MODE_NIGHT_YES
+        }
+
+        /** Lightens theme colours in dark mode so they stay readable on the dark widget. */
+        fun adaptColor(context: Context, color: Int): Int =
+            if (isNight(context)) ColorUtils.blendARGB(color, Color.WHITE, 0.45f) else color
 
         fun notifyAllWidgets(context: Context) {
             val appWidgetManager = AppWidgetManager.getInstance(context)
@@ -73,10 +85,22 @@ class ReminderWidgetProvider : AppWidgetProvider() {
             val theme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
 
             views.setTextViewText(R.id.widget_title, "MyReminder")
-            views.setInt(R.id.widget_title, "setTextColor", theme.headerColorInt)
-            views.setInt(R.id.widget_quick_add_btn, "setTextColor", theme.accentColorInt)
+            views.setInt(R.id.widget_title, "setTextColor", adaptColor(context, theme.headerColorInt))
 
-            // Open app directly to Quick Add when "+ Quick Add" is tapped
+            // Mic icon: open the app and start voice input straight away
+            val voiceIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_WIDGET_ACTION, ACTION_VOICE_ADD)
+            }
+            val voicePending = PendingIntent.getActivity(
+                context,
+                1004,
+                voiceIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_voice_btn, voicePending)
+
+            // (+) icon: open the app directly to Quick Add
             val quickAddIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_WIDGET_ACTION, ACTION_QUICK_ADD)
@@ -186,11 +210,12 @@ private class ReminderRemoteViewsFactory(
             views.setInt(
                 R.id.widget_item_time,
                 "setTextColor",
-                if (isPast) Color.parseColor("#E65100") else theme.accentColorInt
+                if (isPast) context.getColor(R.color.widget_past_orange)
+                else ReminderWidgetProvider.adaptColor(context, theme.accentColorInt)
             )
         } else {
             views.setTextViewText(R.id.widget_item_time, "No date set")
-            views.setInt(R.id.widget_item_time, "setTextColor", Color.parseColor("#757575"))
+            views.setInt(R.id.widget_item_time, "setTextColor", context.getColor(R.color.widget_text_secondary))
         }
 
         val fillInIntent = Intent().apply {
