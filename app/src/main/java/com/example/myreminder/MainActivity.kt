@@ -86,6 +86,55 @@ data class ImportCandidate(
 fun alertStrengthFromString(value: String?): AlertStrength =
     runCatching { AlertStrength.valueOf(value ?: "") }.getOrDefault(AlertStrength.STRONG)
 
+private fun stringListToJsonArray(items: List<String>): JSONArray = JSONArray().apply {
+    items.forEach { put(it) }
+}
+
+private fun jsonArrayToStringList(arr: JSONArray?): List<String> {
+    if (arr == null) return emptyList()
+    return (0 until arr.length()).mapNotNull { idx ->
+        if (arr.isNull(idx)) null else arr.optString(idx)
+    }
+}
+
+private fun notificationRuleToJson(rule: NotificationRule): JSONObject = JSONObject().apply {
+    put("id", rule.id)
+    put("name", rule.name)
+    put("enabled", rule.enabled)
+    put("packageName", rule.packageName)
+    put("appLabel", rule.appLabel)
+    put("keywords", stringListToJsonArray(rule.keywords))
+    put("matchAll", rule.matchAll)
+    put("excludeKeywords", stringListToJsonArray(rule.excludeKeywords))
+    put("titleTemplate", rule.titleTemplate)
+    put("delayMinutes", rule.delayMinutes)
+    put("repeatInterval", rule.repeatInterval)
+    put("repeatUnit", rule.repeatUnit)
+    put("alertStrength", rule.alertStrength)
+    put("dedupeMinutes", rule.dedupeMinutes)
+    put("lastTriggeredMillis", rule.lastTriggeredMillis)
+    put("triggerCount", rule.triggerCount)
+}
+
+private fun notificationRuleFromJson(obj: JSONObject): NotificationRule = NotificationRule(
+    id = obj.optString("id", UUID.randomUUID().toString()).ifBlank { UUID.randomUUID().toString() },
+    name = obj.optString("name", ""),
+    enabled = obj.optBoolean("enabled", true),
+    packageName = obj.optString("packageName", ""),
+    appLabel = obj.optString("appLabel", ""),
+    keywords = jsonArrayToStringList(obj.optJSONArray("keywords")),
+    matchAll = obj.optBoolean("matchAll", false),
+    excludeKeywords = jsonArrayToStringList(obj.optJSONArray("excludeKeywords")),
+    titleTemplate = obj.optString("titleTemplate", "{title}").ifBlank { "{title}" },
+    delayMinutes = obj.optInt("delayMinutes", 5).coerceAtLeast(0),
+    repeatInterval = obj.optInt("repeatInterval", 0).coerceAtLeast(0),
+    repeatUnit = obj.optString("repeatUnit", "MINUTE").ifBlank { "MINUTE" },
+    alertStrength = obj.optString("alertStrength", AlertStrength.STRONG.name).ifBlank { AlertStrength.STRONG.name },
+    dedupeMinutes = obj.optInt("dedupeMinutes", 10).coerceAtLeast(1),
+    lastTriggeredMillis = obj.optLong("lastTriggeredMillis", 0L),
+    triggerCount = obj.optInt("triggerCount", 0)
+)
+
 enum class AppScreen {
     HOME,
     EDIT,
@@ -442,6 +491,9 @@ fun MyReminderRoot(
                 val allItems = withContext(Dispatchers.IO) {
                     activeReminders + completedReminders + deletedReminders
                 }
+                val rules = withContext(Dispatchers.IO) {
+                    NotificationRuleStore.load(context)
+                }
                 val arr = JSONArray()
                 allItems.forEach { item ->
                     val obj = JSONObject().apply {
@@ -461,17 +513,26 @@ fun MyReminderRoot(
                     }
                     arr.put(obj)
                 }
+                val rulesArr = JSONArray()
+                rules.forEach { rule ->
+                    rulesArr.put(notificationRuleToJson(rule))
+                }
                 val root = JSONObject().apply {
-                    put("version", 2)
+                    put("version", 3)
                     put("exportedAtMillis", System.currentTimeMillis())
                     put("reminders", arr)
+                    put("notificationRules", rulesArr)
                 }
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(root.toString(2).toByteArray(Charsets.UTF_8))
                     }
                 }
-                Toast.makeText(context, "Exported ${allItems.size} reminders", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    "Exported ${allItems.size} reminders and ${rules.size} notification rules",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -486,9 +547,12 @@ fun MyReminderRoot(
                         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
                     }
                     val root = JSONObject(raw)
-                    val arr = root.getJSONArray("reminders")
+                    val arr = root.optJSONArray("reminders") ?: JSONArray()
+                    val rulesArr = root.optJSONArray("notificationRules") ?: JSONArray()
                     val now = System.currentTimeMillis()
                     var restoredCount = 0
+                    var restoredRulesCount = 0
+
                     withContext(Dispatchers.IO) {
                         for (i in 0 until arr.length()) {
                             val obj = arr.getJSONObject(i)
@@ -519,9 +583,31 @@ fun MyReminderRoot(
                             }
                             restoredCount++
                         }
+
+                        if (rulesArr.length() > 0) {
+                            val existingRules = NotificationRuleStore.load(context)
+                            val existingById = existingRules.associateBy { it.id }.toMutableMap()
+                            for (i in 0 until rulesArr.length()) {
+                                val ruleObj = rulesArr.optJSONObject(i) ?: continue
+                                val parsedRule = notificationRuleFromJson(ruleObj)
+                                val targetRule = if (existingById.containsKey(parsedRule.id)) {
+                                    parsedRule.copy(id = UUID.randomUUID().toString())
+                                } else {
+                                    parsedRule
+                                }
+                                existingById[targetRule.id] = targetRule
+                                restoredRulesCount++
+                            }
+                            NotificationRuleStore.save(context, existingById.values.toList())
+                        }
                     }
                     ReminderWidgetProvider.notifyAllWidgets(context)
-                    Toast.makeText(context, "Restored $restoredCount reminders", Toast.LENGTH_LONG).show()
+                    val summary = if (restoredRulesCount > 0) {
+                        "Restored $restoredCount reminders and $restoredRulesCount notification rules"
+                    } else {
+                        "Restored $restoredCount reminders"
+                    }
+                    Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     Toast.makeText(context, "Backup restore failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
