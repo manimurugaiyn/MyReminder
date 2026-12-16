@@ -414,6 +414,9 @@ object AlarmScheduler {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
+        val effectiveChannelSound: Uri? = ringtoneUri
+        val effectiveChannelAttrs = if (ringtoneUri != null) alarmAttrs else null
+
         val light = NotificationChannel(
             CHANNEL_LIGHT,
             "Light Reminders",
@@ -423,7 +426,7 @@ object AlarmScheduler {
             setBypassDnd(false)
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 200)
-            setSound(ringtoneUri, notifAttrs)
+            setSound(effectiveChannelSound, if (effectiveChannelSound != null) notifAttrs else null)
         }
 
         val medium = NotificationChannel(
@@ -435,7 +438,7 @@ object AlarmScheduler {
             setBypassDnd(false)
             enableVibration(true)
             vibrationPattern = AlertPreferences.getVibrationPattern(context) ?: longArrayOf(0)
-            setSound(ringtoneUri, notifAttrs)
+            setSound(effectiveChannelSound, if (effectiveChannelSound != null) notifAttrs else null)
         }
 
         val strong = NotificationChannel(
@@ -447,7 +450,7 @@ object AlarmScheduler {
             setBypassDnd(false)
             enableVibration(true)
             vibrationPattern = AlertPreferences.getVibrationPattern(context) ?: longArrayOf(0)
-            setSound(ringtoneUri, alarmAttrs)
+            setSound(effectiveChannelSound, effectiveChannelAttrs)
         }
 
         val watchPulse = NotificationChannel(
@@ -658,7 +661,9 @@ object AlarmScheduler {
             builder.setFullScreenIntent(fullScreenIntent, true)
         }
 
-        if (dndActive || isPulseRepost) {
+        if (dndActive) {
+            builder.setSilent(true)
+        } else if (isPulseRepost && ringtoneUri != null) {
             builder.setSilent(true)
         }
 
@@ -704,6 +709,15 @@ object AlarmScheduler {
                     return
                 }
                 triggerWatchPulseVibration(appContext)
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val rem = ReminderDatabase.getInstance(appContext).reminderDao().getReminderById(reminderId)
+                        if (rem != null && !rem.isCompleted && !rem.isDeleted && !isDoNotDisturbActive(appContext)) {
+                            postReminderNotification(appContext, rem, isPulseRepost = true)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
                 scheduleNextWatchPulseAlarm(appContext, reminderId)
                 watchPulseHandler.postDelayed(this, WATCH_PULSE_INTERVAL_MS)
             }
@@ -712,8 +726,6 @@ object AlarmScheduler {
 
     private fun triggerWatchPulseVibration(context: Context) {
         if (isDoNotDisturbActive(context)) return
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        if (am?.ringerMode == AudioManager.RINGER_MODE_SILENT) return
         val pattern = AlertPreferences.getVibrationPattern(context) ?: longArrayOf(0, 350, 200, 350)
         val vib = AlertPreferences.getVibrator(context) ?: return
         try {
@@ -770,6 +782,14 @@ object AlarmScheduler {
             val uri = AlertPreferences.getRingtoneUri(context)
             if (uri != null) {
                 try {
+                    val amStream = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val streamVol = amStream?.getStreamVolume(AudioManager.STREAM_ALARM) ?: -1
+                    val maxVol = amStream?.getStreamMaxVolume(AudioManager.STREAM_ALARM) ?: 1
+                    val normVol = if (streamVol >= 0 && maxVol > 0) {
+                        (streamVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        1f
+                    }
                     activePlayer = MediaPlayer().apply {
                         setDataSource(context, uri)
                         setAudioAttributes(
@@ -778,29 +798,12 @@ object AlarmScheduler {
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                                 .build()
                         )
+                        setVolume(normVol, normVol)
                         isLooping = true
                         prepare()
                         start()
                     }
                 } catch (_: Exception) {
-                    try {
-                        val fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                        if (fallback != null) {
-                            activePlayer = MediaPlayer().apply {
-                                setDataSource(context, fallback)
-                                setAudioAttributes(
-                                    AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_ALARM)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                        .build()
-                                )
-                                isLooping = true
-                                prepare()
-                                start()
-                            }
-                        }
-                    } catch (_: Exception) {
-                    }
                 }
             }
         }
