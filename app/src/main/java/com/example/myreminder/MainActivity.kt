@@ -330,6 +330,21 @@ fun MyReminderRoot(
         mutableStateOf(WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context)))
     }
 
+    fun syncSettingsUiFromPrefs() {
+        showPresetTimes = AlertPreferences.isShowPresetTimes(context)
+        showPresetPlaces = AlertPreferences.isShowPresetPlaces(context)
+        defaultAlertStrength = AlertPreferences.getDefaultAlertStrength(context)
+        selectedAlertBgPreset = AlertPreferences.getAlertBackgroundPreset(context)
+        alertBgImageUri = AlertPreferences.getAlertBackgroundImageUri(context)
+        allDayAlertTimeLabel = AlertPreferences.formatAllDayAlertTime(context)
+        ringtoneTitle = AlertPreferences.getRingtoneTitle(context)
+        selectedVibrationIndex = AlertPreferences.getVibrationIndex(context)
+        watchPulseEnabled = AlertPreferences.isWatchPulseEnabled(context)
+        completedRetentionDays = AlertPreferences.getCompletedRetentionDays(context)
+        recycleRetentionDays = AlertPreferences.getRecycleRetentionDays(context)
+        selectedWidgetTheme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
+    }
+
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             if (dao.getAllCategories().first().isEmpty()) {
@@ -488,51 +503,60 @@ fun MyReminderRoot(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val allItems = withContext(Dispatchers.IO) {
-                    activeReminders + completedReminders + deletedReminders
-                }
-                val rules = withContext(Dispatchers.IO) {
-                    NotificationRuleStore.load(context)
-                }
-                val arr = JSONArray()
-                allItems.forEach { item ->
-                    val obj = JSONObject().apply {
-                        put("title", item.title)
-                        put("checklistJson", item.checklistJson)
-                        put("triggerTimeMillis", item.triggerTimeMillis ?: JSONObject.NULL)
-                        put("isAllDay", item.isAllDay)
-                        put("repeatRuleJson", item.repeatRuleJson)
-                        put("placeName", item.placeName ?: JSONObject.NULL)
-                        put("categoryId", item.categoryId)
-                        put("alertStrength", item.alertStrength)
-                        put("isStarred", item.isStarred)
-                        put("isCompleted", item.isCompleted)
-                        put("completedAtMillis", item.completedAtMillis ?: JSONObject.NULL)
-                        put("isDeleted", item.isDeleted)
-                        put("deletedAtMillis", item.deletedAtMillis ?: JSONObject.NULL)
+                try {
+                    val allItems = withContext(Dispatchers.IO) {
+                        activeReminders + completedReminders + deletedReminders
                     }
-                    arr.put(obj)
-                }
-                val rulesArr = JSONArray()
-                rules.forEach { rule ->
-                    rulesArr.put(notificationRuleToJson(rule))
-                }
-                val root = JSONObject().apply {
-                    put("version", 3)
-                    put("exportedAtMillis", System.currentTimeMillis())
-                    put("reminders", arr)
-                    put("notificationRules", rulesArr)
-                }
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(root.toString(2).toByteArray(Charsets.UTF_8))
+                    val rules = withContext(Dispatchers.IO) {
+                        NotificationRuleStore.load(context)
                     }
+                    val preferencesJson = withContext(Dispatchers.IO) {
+                        AlertPreferences.toJson(context)
+                    }
+                    val arr = JSONArray()
+                    allItems.forEach { item ->
+                        val obj = JSONObject().apply {
+                            put("title", item.title)
+                            put("checklistJson", item.checklistJson)
+                            put("triggerTimeMillis", item.triggerTimeMillis ?: JSONObject.NULL)
+                            put("isAllDay", item.isAllDay)
+                            put("repeatRuleJson", item.repeatRuleJson)
+                            put("placeName", item.placeName ?: JSONObject.NULL)
+                            put("categoryId", item.categoryId)
+                            put("alertStrength", item.alertStrength)
+                            put("isStarred", item.isStarred)
+                            put("isCompleted", item.isCompleted)
+                            put("completedAtMillis", item.completedAtMillis ?: JSONObject.NULL)
+                            put("isDeleted", item.isDeleted)
+                            put("deletedAtMillis", item.deletedAtMillis ?: JSONObject.NULL)
+                        }
+                        arr.put(obj)
+                    }
+                    val rulesArr = JSONArray()
+                    rules.forEach { rule ->
+                        rulesArr.put(notificationRuleToJson(rule))
+                    }
+                    val root = JSONObject().apply {
+                        put("version", 4)
+                        put("exportedAtMillis", System.currentTimeMillis())
+                        put("reminders", arr)
+                        put("notificationRules", rulesArr)
+                        put("preferences", preferencesJson)
+                        put("settings", preferencesJson)
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(root.toString(2).toByteArray(Charsets.UTF_8))
+                        } ?: error("Unable to open output stream")
+                    }
+                    Toast.makeText(
+                        context,
+                        "Exported ${allItems.size} reminders, ${rules.size} rules, and settings",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Backup export failed: ${e.localizedMessage ?: "error"}", Toast.LENGTH_LONG).show()
                 }
-                Toast.makeText(
-                    context,
-                    "Exported ${allItems.size} reminders and ${rules.size} notification rules",
-                    Toast.LENGTH_SHORT
-                ).show()
             }
         }
     }
@@ -549,11 +573,18 @@ fun MyReminderRoot(
                     val root = JSONObject(raw)
                     val arr = root.optJSONArray("reminders") ?: JSONArray()
                     val rulesArr = root.optJSONArray("notificationRules") ?: JSONArray()
+                    val prefsObj = root.optJSONObject("preferences") ?: root.optJSONObject("settings")
                     val now = System.currentTimeMillis()
                     var restoredCount = 0
                     var restoredRulesCount = 0
+                    var restoredPrefs = false
 
                     withContext(Dispatchers.IO) {
+                        if (prefsObj != null) {
+                            AlertPreferences.fromJson(context, prefsObj)
+                            restoredPrefs = true
+                        }
+
                         for (i in 0 until arr.length()) {
                             val obj = arr.getJSONObject(i)
                             val trigger = if (obj.isNull("triggerTimeMillis")) null else obj.getLong("triggerTimeMillis")
@@ -601,13 +632,16 @@ fun MyReminderRoot(
                             NotificationRuleStore.save(context, existingById.values.toList())
                         }
                     }
+
+                    syncSettingsUiFromPrefs()
+                    AlarmScheduler.ensureChannels(context)
                     ReminderWidgetProvider.notifyAllWidgets(context)
-                    val summary = if (restoredRulesCount > 0) {
-                        "Restored $restoredCount reminders and $restoredRulesCount notification rules"
-                    } else {
-                        "Restored $restoredCount reminders"
-                    }
-                    Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+
+                    val parts = mutableListOf<String>()
+                    parts.add("$restoredCount reminders")
+                    if (restoredRulesCount > 0) parts.add("$restoredRulesCount rules")
+                    if (restoredPrefs) parts.add("settings")
+                    Toast.makeText(context, "Restored ${parts.joinToString(", ")}", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     Toast.makeText(context, "Backup restore failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
@@ -856,18 +890,7 @@ fun MyReminderRoot(
                     restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
                 },
                 onSoundVibrationSettingsClick = {
-                    showPresetTimes = AlertPreferences.isShowPresetTimes(context)
-                    showPresetPlaces = AlertPreferences.isShowPresetPlaces(context)
-                    defaultAlertStrength = AlertPreferences.getDefaultAlertStrength(context)
-                    selectedAlertBgPreset = AlertPreferences.getAlertBackgroundPreset(context)
-                    alertBgImageUri = AlertPreferences.getAlertBackgroundImageUri(context)
-                    allDayAlertTimeLabel = AlertPreferences.formatAllDayAlertTime(context)
-                    ringtoneTitle = AlertPreferences.getRingtoneTitle(context)
-                    selectedVibrationIndex = AlertPreferences.getVibrationIndex(context)
-                    watchPulseEnabled = AlertPreferences.isWatchPulseEnabled(context)
-                    completedRetentionDays = AlertPreferences.getCompletedRetentionDays(context)
-                    recycleRetentionDays = AlertPreferences.getRecycleRetentionDays(context)
-                    selectedWidgetTheme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
+                    syncSettingsUiFromPrefs()
                     showSettingsDialog = true
                 },
                 onAboutClick = {
