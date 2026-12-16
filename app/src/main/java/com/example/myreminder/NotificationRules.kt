@@ -201,7 +201,7 @@ object NotificationRuleEngine {
         rule: NotificationRule,
         packageName: String,
         title: String,
-        text: String
+        text: String = ""
     ): Boolean {
         if (!rule.enabled) return false
         if (rule.packageName.isNotBlank() && !rule.packageName.equals(packageName, ignoreCase = true)) {
@@ -227,7 +227,7 @@ object NotificationRuleEngine {
         rule: NotificationRule,
         appLabel: String,
         title: String,
-        text: String
+        text: String = ""
     ): String {
         val cleanTitle = title.trim()
         val cleanText = text.trim()
@@ -252,7 +252,7 @@ object NotificationRuleEngine {
         packageName: String,
         appLabel: String,
         title: String,
-        text: String,
+        text: String = "",
         now: Long = System.currentTimeMillis()
     ) {
         val db = ReminderDatabase.getInstance(context)
@@ -303,7 +303,7 @@ object NotificationRuleEngine {
         packageName: String,
         appLabel: String,
         title: String,
-        text: String,
+        text: String = "",
         now: Long = System.currentTimeMillis()
     ) {
         runBlocking(Dispatchers.IO) {
@@ -356,7 +356,7 @@ object NotificationRuleEngine {
         context: Context,
         pkg: String,
         title: String,
-        text: String,
+        text: String = "",
         resolvedAppLabel: String,
         now: Long = System.currentTimeMillis()
     ) {
