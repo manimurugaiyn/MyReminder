@@ -325,19 +325,24 @@ fun MyReminderRoot(
                     createdAtMillis = now,
                     lastModifiedMillis = now
                 )
-                val newId = withContext(Dispatchers.IO) { dao.insertReminder(entity) }
-                val saved = entity.copy(id = newId)
-                if (saved.triggerTimeMillis != null) {
-                    AlarmScheduler.scheduleReminder(context, saved)
+                try {
+                    val newId = withContext(Dispatchers.IO) { dao.insertReminder(entity) }
+                    if (newId <= 0L) error("The database did not return a reminder ID.")
+                    val saved = entity.copy(id = newId)
+                    if (saved.triggerTimeMillis != null) {
+                        AlarmScheduler.scheduleReminder(context, saved)
+                    }
+                    ReminderWidgetProvider.notifyAllWidgets(context)
+                    val msg = if (saved.triggerTimeMillis != null) {
+                        val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
+                        "Saved: ${saved.title} (${fmt.format(Date(saved.triggerTimeMillis))})"
+                    } else {
+                        "Saved: ${saved.title}"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Could not save reminder: ${e.localizedMessage ?: "database error"}", Toast.LENGTH_LONG).show()
                 }
-                ReminderWidgetProvider.notifyAllWidgets(context)
-                val msg = if (saved.triggerTimeMillis != null) {
-                    val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
-                    "Saved: ${saved.title} (${fmt.format(Date(saved.triggerTimeMillis))})"
-                } else {
-                    "Saved: ${saved.title}"
-                }
-                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -682,23 +687,34 @@ fun MyReminderRoot(
                 },
                 onQuickSave = { text, catId ->
                     scope.launch {
-                        val now = System.currentTimeMillis()
-                        val parsed = ReminderImporter.parseVoiceInput(text)
-                        val entity = ReminderEntity(
-                            title = parsed.title.ifBlank { text.trim() },
-                            triggerTimeMillis = parsed.triggerTimeMillis,
-                            repeatRuleJson = converters.repeatRuleToJson(parsed.repeatRule),
-                            categoryId = catId,
-                            alertStrength = AlertStrength.STRONG.name,
-                            createdAtMillis = now,
-                            lastModifiedMillis = now
-                        )
-                        val newId = withContext(Dispatchers.IO) { dao.insertReminder(entity) }
-                        val saved = entity.copy(id = newId)
-                        if (saved.triggerTimeMillis != null) {
-                            AlarmScheduler.scheduleReminder(context, saved)
+                        try {
+                            val cleanText = text.trim()
+                            if (cleanText.isBlank()) {
+                                Toast.makeText(context, "Enter a reminder first", Toast.LENGTH_SHORT).show()
+                                return@launch
+                            }
+                            val now = System.currentTimeMillis()
+                            val parsed = ReminderImporter.parseVoiceInput(cleanText)
+                            val entity = ReminderEntity(
+                                title = parsed.title.ifBlank { cleanText },
+                                triggerTimeMillis = parsed.triggerTimeMillis,
+                                repeatRuleJson = converters.repeatRuleToJson(parsed.repeatRule),
+                                categoryId = catId,
+                                alertStrength = AlertStrength.STRONG.name,
+                                createdAtMillis = now,
+                                lastModifiedMillis = now
+                            )
+                            val newId = withContext(Dispatchers.IO) { dao.insertReminder(entity) }
+                            if (newId <= 0L) error("The database did not return a reminder ID.")
+                            val saved = entity.copy(id = newId)
+                            if (saved.triggerTimeMillis != null) {
+                                AlarmScheduler.scheduleReminder(context, saved)
+                            }
+                            ReminderWidgetProvider.notifyAllWidgets(context)
+                            Toast.makeText(context, "Saved: ${saved.title}", Toast.LENGTH_SHORT).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Could not save reminder: ${e.localizedMessage ?: "database error"}", Toast.LENGTH_LONG).show()
                         }
-                        ReminderWidgetProvider.notifyAllWidgets(context)
                     }
                 },
                 onExpandToFullEditor = { text, openChecklist, openTime, openPlace, imgUri, catId ->

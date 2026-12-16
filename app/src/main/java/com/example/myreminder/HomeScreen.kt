@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -79,12 +80,14 @@ fun HomeScreen(
     var reminderPendingDelete by remember { mutableStateOf<ReminderEntity?>(null) }
 
     val haptics = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val quickAddFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(focusQuickAddTrigger) {
         if (focusQuickAddTrigger > 0) {
             try {
                 quickAddFocusRequester.requestFocus()
+                keyboardController?.show()
             } catch (_: Exception) {
             }
         }
