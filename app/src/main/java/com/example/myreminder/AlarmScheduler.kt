@@ -663,7 +663,7 @@ object AlarmScheduler {
 
         if (dndActive) {
             builder.setSilent(true)
-        } else if (isPulseRepost && ringtoneUri != null) {
+        } else if (isPulseRepost && AlertPreferences.getRingtoneUri(context) != null) {
             builder.setSilent(true)
         }
 
