@@ -499,6 +499,77 @@ fun MyReminderRoot(
         currentScreen = AppScreen.EDIT
     }
 
+    fun toggleCompletion(reminder: ReminderEntity, onFinished: () -> Unit = {}) {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val trigger = reminder.triggerTimeMillis
+            val rule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
+
+            // Repeating reminder: complete only the current occurrence, then move to the next one.
+            if (!reminder.isCompleted && trigger != null && rule.enabled && rule.unit != RepeatUnit.NONE) {
+                val isCounted = rule.durationType == RepeatDurationType.COUNT
+                val remaining = if (isCounted) rule.durationCount - 1 else Int.MAX_VALUE
+                val next: Long? = if (remaining > 0) {
+                    Recurrence.nextOccurrence(rule, trigger, maxOf(trigger, now))
+                } else null
+
+                if (next != null) {
+                    val nextRule = if (isCounted) rule.copy(durationCount = remaining) else rule
+                    // History entry so this occurrence shows up under Completed
+                    val history = reminder.copy(
+                        id = 0L,
+                        repeatRuleJson = converters.repeatRuleToJson(RepeatRule()),
+                        isCompleted = true,
+                        completedAtMillis = now,
+                        createdAtMillis = now,
+                        lastModifiedMillis = now
+                    )
+                    // The live reminder moves forward to the next occurrence
+                    val advanced = reminder.copy(
+                        triggerTimeMillis = next,
+                        repeatRuleJson = converters.repeatRuleToJson(nextRule),
+                        isCompleted = false,
+                        completedAtMillis = null,
+                        lastModifiedMillis = now
+                    )
+                    withContext(Dispatchers.IO) {
+                        dao.insertReminder(history)
+                        dao.updateReminder(advanced)
+                    }
+                    // Clear the pending alarm / posted alert for this occurrence, then arm the next one
+                    AlarmScheduler.cancelReminder(context, reminder.id)
+                    try {
+                        (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE)
+                            as android.app.NotificationManager).cancel(reminder.id.toInt())
+                    } catch (_: Exception) {
+                    }
+                    AlarmScheduler.scheduleReminder(context, advanced)
+                    ReminderWidgetProvider.notifyAllWidgets(context)
+                    val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
+                    Toast.makeText(context, "Done. Next: ${fmt.format(Date(next))}", Toast.LENGTH_SHORT).show()
+                    onFinished()
+                    return@launch
+                }
+            }
+
+            // One-time reminder, last occurrence of a series, or un-completing
+            val newDone = !reminder.isCompleted
+            val updated = reminder.copy(
+                isCompleted = newDone,
+                completedAtMillis = if (newDone) now else null,
+                lastModifiedMillis = now
+            )
+            withContext(Dispatchers.IO) { dao.updateReminder(updated) }
+            if (newDone) {
+                AlarmScheduler.cancelReminder(context, updated.id)
+            } else if (updated.triggerTimeMillis != null && updated.triggerTimeMillis > now) {
+                AlarmScheduler.scheduleReminder(context, updated)
+            }
+            ReminderWidgetProvider.notifyAllWidgets(context)
+            onFinished()
+        }
+    }
+
     when (currentScreen) {
         AppScreen.HOME -> {
             HomeScreen(
@@ -530,24 +601,7 @@ fun MyReminderRoot(
                         }
                     }
                 },
-                onToggleComplete = { reminder ->
-                    scope.launch {
-                        val now = System.currentTimeMillis()
-                        val newDone = !reminder.isCompleted
-                        val updated = reminder.copy(
-                            isCompleted = newDone,
-                            completedAtMillis = if (newDone) now else null,
-                            lastModifiedMillis = now
-                        )
-                        withContext(Dispatchers.IO) { dao.updateReminder(updated) }
-                        if (newDone) {
-                            AlarmScheduler.cancelReminder(context, updated.id)
-                        } else if (updated.triggerTimeMillis != null && updated.triggerTimeMillis > now) {
-                            AlarmScheduler.scheduleReminder(context, updated)
-                        }
-                        ReminderWidgetProvider.notifyAllWidgets(context)
-                    }
-                },
+                onToggleComplete = { reminder -> toggleCompletion(reminder) },
                 onOpenDetail = { reminder ->
                     viewingReminderId = reminder.id
                     currentScreen = AppScreen.DETAIL
@@ -755,25 +809,7 @@ fun MyReminderRoot(
                     converters = converters,
                     onBack = { currentScreen = AppScreen.HOME },
                     onEdit = { openEditorForExisting(reminder) },
-                    onToggleComplete = {
-                        scope.launch {
-                            val now = System.currentTimeMillis()
-                            val newDone = !reminder.isCompleted
-                            val updated = reminder.copy(
-                                isCompleted = newDone,
-                                completedAtMillis = if (newDone) now else null,
-                                lastModifiedMillis = now
-                            )
-                            withContext(Dispatchers.IO) { dao.updateReminder(updated) }
-                            if (newDone) {
-                                AlarmScheduler.cancelReminder(context, updated.id)
-                            } else if (updated.triggerTimeMillis != null && updated.triggerTimeMillis > now) {
-                                AlarmScheduler.scheduleReminder(context, updated)
-                            }
-                            ReminderWidgetProvider.notifyAllWidgets(context)
-                            currentScreen = AppScreen.HOME
-                        }
-                    },
+                    onToggleComplete = { toggleCompletion(reminder) { currentScreen = AppScreen.HOME } },
                     onToggleChecklistItem = { itemId ->
                         scope.launch {
                             val list = converters.jsonToChecklist(reminder.checklistJson)
