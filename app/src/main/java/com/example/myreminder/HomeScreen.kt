@@ -196,6 +196,7 @@ fun HomeScreen(
                                 )
                             }
 
+                            val menuContext = androidx.compose.ui.platform.LocalContext.current
                             DropdownMenu(
                                 expanded = showOptionsMenu,
                                 onDismissRequest = { showOptionsMenu = false },
@@ -223,6 +224,18 @@ fun HomeScreen(
                                     onClick = {
                                         showOptionsMenu = false
                                         onImportScreenshotsClick()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Notification rules") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        menuContext.startActivity(
+                                            android.content.Intent(menuContext, NotificationRulesActivity::class.java)
+                                        )
                                     }
                                 )
                                 DropdownMenuItem(
@@ -667,6 +680,9 @@ fun HomeScreen(
     }
 }
 
+/** Share of the card width that must be swiped before it moves to the recycle bin. */
+private const val REQUIRED_SWIPE_FRACTION = 0.85f
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableReminderCard(
@@ -679,55 +695,78 @@ private fun SwipeableReminderCard(
     onSwipeLeftToDelete: () -> Unit
 ) {
     val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeftToDelete)
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                currentOnSwipeLeft()
-                false
-            } else {
-                false
-            }
-        }
-    )
 
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = true,
-        backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(PastTimeOrange)
-                    .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Recycle",
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = "Move to Recycle",
-                        tint = Color.White
-                    )
+    // A wider touch slop means a mostly-vertical scroll is no longer mistaken for a sideways swipe
+    val baseConfig = androidx.compose.ui.platform.LocalViewConfiguration.current
+    val swipeConfig = remember(baseConfig) {
+        object : androidx.compose.ui.platform.ViewConfiguration by baseConfig {
+            override val touchSlop: Float get() = baseConfig.touchSlop * 2.5f
+        }
+    }
+
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalViewConfiguration provides swipeConfig) {
+        BoxWithConstraints {
+            val widthPx = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx() }
+            val stateHolder = remember { arrayOfNulls<SwipeToDismissBoxState>(1) }
+            val dismissState = rememberSwipeToDismissBoxState(
+                positionalThreshold = { total -> total * REQUIRED_SWIPE_FRACTION },
+                confirmValueChange = { value ->
+                    if (value == SwipeToDismissBoxValue.EndToStart) {
+                        val offset = try {
+                            stateHolder[0]?.requireOffset() ?: 0f
+                        } catch (_: Exception) {
+                            0f
+                        }
+                        // Fast flicks and short drags are ignored: ~85% of the width is required
+                        if (widthPx > 0f && kotlin.math.abs(offset) / widthPx >= REQUIRED_SWIPE_FRACTION - 0.03f) {
+                            currentOnSwipeLeft()
+                        }
+                    }
+                    false
                 }
+            )
+            stateHolder[0] = dismissState
+
+            SwipeToDismissBox(
+                state = dismissState,
+                enableDismissFromStartToEnd = false,
+                enableDismissFromEndToStart = true,
+                backgroundContent = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(PastTimeOrange)
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Recycle",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = "Move to Recycle",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
+            ) {
+                ReminderCard(
+                    reminder = reminder,
+                    isPast = isPast,
+                    converters = converters,
+                    onToggleComplete = onToggleComplete,
+                    onClick = onClick,
+                    onLongPress = onLongPress
+                )
             }
         }
-    ) {
-        ReminderCard(
-            reminder = reminder,
-            isPast = isPast,
-            converters = converters,
-            onToggleComplete = onToggleComplete,
-            onClick = onClick,
-            onLongPress = onLongPress
-        )
     }
 }
 
