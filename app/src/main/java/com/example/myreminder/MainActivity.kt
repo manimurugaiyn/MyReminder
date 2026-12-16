@@ -261,16 +261,18 @@ fun MyReminderRoot(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val activeReminders by dao.getActiveReminders().collectAsState(initial = emptyList())
-    val completedReminders by dao.getCompletedReminders().collectAsState(initial = emptyList())
-    val deletedReminders by dao.getDeletedReminders().collectAsState(initial = emptyList())
-    val categories by dao.getAllCategories().collectAsState(initial = emptyList())
+    val activeReminders by remember(dao) { dao.getActiveReminders() }.collectAsState(initial = emptyList())
+    val completedReminders by remember(dao) { dao.getCompletedReminders() }.collectAsState(initial = emptyList())
+    val deletedReminders by remember(dao) { dao.getDeletedReminders() }.collectAsState(initial = emptyList())
+    val categories by remember(dao) { dao.getAllCategories() }.collectAsState(initial = emptyList())
 
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
     var selectedCategoryId by remember { mutableStateOf<Long?>(null) }
     var showCompleted by remember { mutableStateOf(false) }
     var showRecycle by remember { mutableStateOf(false) }
     var focusQuickAddTrigger by remember { mutableIntStateOf(0) }
+    var homeRefreshKey by remember { mutableIntStateOf(0) }
+    var showLogDialog by remember { mutableStateOf(false) }
 
     var editingReminderId by remember { mutableStateOf<Long?>(null) }
     var draftTitle by remember { mutableStateOf("") }
@@ -326,6 +328,9 @@ fun MyReminderRoot(
     var recycleRetentionDays by remember {
         mutableIntStateOf(AlertPreferences.getRecycleRetentionDays(context))
     }
+    var logRetentionDays by remember {
+        mutableIntStateOf(AlertPreferences.getLogRetentionDays(context))
+    }
     var selectedWidgetTheme by remember {
         mutableStateOf(WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context)))
     }
@@ -342,6 +347,7 @@ fun MyReminderRoot(
         watchPulseEnabled = AlertPreferences.isWatchPulseEnabled(context)
         completedRetentionDays = AlertPreferences.getCompletedRetentionDays(context)
         recycleRetentionDays = AlertPreferences.getRecycleRetentionDays(context)
+        logRetentionDays = AlertPreferences.getLogRetentionDays(context)
         selectedWidgetTheme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
     }
 
@@ -362,6 +368,7 @@ fun MyReminderRoot(
             if (recDays > 0) {
                 dao.purgeOldDeletedReminders(now - recDays * 86_400_000L)
             }
+            ReminderLog.purgeOld(context)
             ReminderWidgetProvider.notifyAllWidgets(context)
         }
     }
@@ -437,6 +444,8 @@ fun MyReminderRoot(
                         AlarmScheduler.scheduleReminder(context, saved)
                     }
                     ReminderWidgetProvider.notifyAllWidgets(context)
+                    // Make the home list pick up the new reminder right away.
+                    homeRefreshKey++
                     val msg = buildString {
                         append("Saved: ${saved.title}")
                         if (saved.triggerTimeMillis != null) {
@@ -660,6 +669,7 @@ fun MyReminderRoot(
         }
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             AlertPreferences.setRingtoneUri(context, pickedUri)
+            AlarmScheduler.ensureChannels(context)
             ringtoneTitle = AlertPreferences.getRingtoneTitle(context)
         }
     }
@@ -742,6 +752,7 @@ fun MyReminderRoot(
                     } catch (_: Exception) {
                     }
                     AlarmScheduler.scheduleReminder(context, advanced)
+                    ReminderLog.markResolved(context, reminder.id, ReminderLog.COMPLETED)
                     ReminderWidgetProvider.notifyAllWidgets(context)
                     val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
                     Toast.makeText(context, "Done. Next: ${fmt.format(Date(next))}", Toast.LENGTH_SHORT).show()
@@ -758,6 +769,7 @@ fun MyReminderRoot(
             )
             withContext(Dispatchers.IO) { dao.updateReminder(updated) }
             if (newDone) {
+                ReminderLog.markResolved(context, updated.id, ReminderLog.COMPLETED)
                 AlarmScheduler.cancelReminder(context, updated.id)
             } else if (updated.triggerTimeMillis != null && updated.triggerTimeMillis > now) {
                 AlarmScheduler.scheduleReminder(context, updated)
@@ -769,6 +781,7 @@ fun MyReminderRoot(
 
     when (currentScreen) {
         AppScreen.HOME -> {
+            androidx.compose.runtime.key(homeRefreshKey) {
             HomeScreen(
                 activeReminders = activeReminders,
                 completedReminders = completedReminders,
@@ -897,6 +910,7 @@ fun MyReminderRoot(
                     showAboutDialog = true
                 }
             )
+            }
         }
 
         AppScreen.EDIT -> {
@@ -1542,6 +1556,38 @@ fun MyReminderRoot(
                             }
                         }
                     }
+
+                    item {
+                        HorizontalDivider(color = DividerGray)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Reminder Log (auto-delete)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val logDayPresets = listOf(7, 14, 30, 90, 0)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            logDayPresets.forEach { days ->
+                                val label = if (days == 0) "Never" else "${days}d"
+                                FilterChip(
+                                    selected = logRetentionDays == days,
+                                    onClick = {
+                                        logRetentionDays = days
+                                        AlertPreferences.setLogRetentionDays(context, days)
+                                        ReminderLog.purgeOld(context)
+                                    },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { showLogDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("View reminder log", color = AccentBlue)
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -1552,6 +1598,67 @@ fun MyReminderRoot(
                     }
                 ) {
                     Text("Done", color = AccentBlue, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showLogDialog) {
+        var logEntries by remember { mutableStateOf(ReminderLog.getAll(context)) }
+        val logTimeFormat = remember { SimpleDateFormat("EEE, MMM d, h:mm:ss a", Locale.getDefault()) }
+        AlertDialog(
+            onDismissRequest = { showLogDialog = false },
+            containerColor = CardWhite,
+            title = { Text("Reminder log", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                if (logEntries.isEmpty()) {
+                    Text("No reminders have triggered yet.", color = TextSecondary)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 480.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(logEntries) { _, entry ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    entry.title,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    "Triggered: ${logTimeFormat.format(Date(entry.triggeredAtMillis))}",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                                val outcomeTime = entry.outcomeAtMillis
+                                Text(
+                                    if (outcomeTime != null) {
+                                        "${ReminderLog.outcomeLabel(entry.outcome)}: ${logTimeFormat.format(Date(outcomeTime))}"
+                                    } else {
+                                        ReminderLog.outcomeLabel(entry.outcome)
+                                    },
+                                    color = AccentBlue,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        ReminderLog.clear(context)
+                        logEntries = ReminderLog.getAll(context)
+                    }
+                ) {
+                    Text("Clear log", color = TextSecondary)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLogDialog = false }) {
+                    Text("Close", color = AccentBlue, fontWeight = FontWeight.Bold)
                 }
             }
         )
