@@ -8,6 +8,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -866,7 +867,7 @@ fun ReminderCard(
     val repeatRule = remember(reminder.repeatRuleJson) { converters.jsonToRepeatRule(reminder.repeatRuleJson) }
 
     Surface(
-        color = if (isPast) Color(0xFFEDEDED) else CardWhite,
+        color = if (isPast) (if (isSystemInDarkTheme()) Color(0xFF2A2A30) else Color(0xFFEDEDED)) else CardWhite,
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
