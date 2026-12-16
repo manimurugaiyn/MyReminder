@@ -8,4 +8,6 @@
     <color name="widget_text_primary">#F5F5F7</color>
     <color name="widget_text_secondary">#AEAEB2</color>
     <color name="widget_past_orange">#FF7043</color>
+    <color name="widget_icon_bg">#2E2E36</color>
+    <color name="app_window_bg">#121214</color>
 </resources>
