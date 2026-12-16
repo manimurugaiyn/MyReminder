@@ -413,9 +413,45 @@ fun MyReminderRoot(
         }
     }
 
+    // The Google speech popup plays a loud start/stop beep. Mute the sound streams while it is
+    // open and restore them as soon as it returns.
+    val voiceMutedStreams = remember { mutableListOf<Int>() }
+
+    fun muteVoiceBeep() {
+        val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+            ?: return
+        voiceMutedStreams.clear()
+        listOf(
+            android.media.AudioManager.STREAM_MUSIC,
+            android.media.AudioManager.STREAM_NOTIFICATION,
+            android.media.AudioManager.STREAM_SYSTEM
+        ).forEach { stream ->
+            try {
+                if (!am.isStreamMute(stream)) {
+                    am.adjustStreamVolume(stream, android.media.AudioManager.ADJUST_MUTE, 0)
+                    voiceMutedStreams.add(stream)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun restoreVoiceBeep() {
+        if (voiceMutedStreams.isEmpty()) return
+        val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+        voiceMutedStreams.toList().forEach { stream ->
+            try {
+                am?.adjustStreamVolume(stream, android.media.AudioManager.ADJUST_UNMUTE, 0)
+            } catch (_: Exception) {
+            }
+        }
+        voiceMutedStreams.clear()
+    }
+
     val voiceLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        restoreVoiceBeep()
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
         if (!spoken.isNullOrBlank()) {
             val parsed = runCatching { ReminderImporter.parseVoiceInput(spoken) }.getOrNull()
@@ -470,8 +506,15 @@ fun MyReminderRoot(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder (e.g., Check jobs every 10 minutes)")
             }
+            muteVoiceBeep()
             voiceLauncher.launch(intent)
+            // Safety net: never leave the sound streams muted if the result never comes back.
+            scope.launch {
+                kotlinx.coroutines.delay(45_000L)
+                restoreVoiceBeep()
+            }
         } catch (_: Exception) {
+            restoreVoiceBeep()
             Toast.makeText(context, "Speech recognition not available on this device", Toast.LENGTH_SHORT).show()
         }
     }
