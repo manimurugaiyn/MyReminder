@@ -34,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -122,7 +121,6 @@ class MainActivity : ComponentActivity() {
             permissionLauncher.launch(permsToRequest.toTypedArray())
         }
 
-        // Set the right palette before the first frame so dark mode never flashes light colours
         val nightMask = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
         applyPalette(nightMask == android.content.res.Configuration.UI_MODE_NIGHT_YES)
 
@@ -231,7 +229,7 @@ fun MyReminderRoot(
     var draftPlaceName by remember { mutableStateOf<String?>(null) }
     var draftImageUri by remember { mutableStateOf<String?>(null) }
     var draftCategoryId by remember { mutableStateOf(1L) }
-    var draftAlertStrength by remember { mutableStateOf(AlertStrength.STRONG) }
+    var draftAlertStrength by remember { mutableStateOf(AlertPreferences.getDefaultAlertStrength(context)) }
     var draftIsStarred by remember { mutableStateOf(false) }
 
     var viewingReminderId by remember { mutableStateOf<Long?>(null) }
@@ -248,6 +246,9 @@ fun MyReminderRoot(
     }
     var selectedVibrationIndex by remember {
         mutableIntStateOf(AlertPreferences.getVibrationIndex(context))
+    }
+    var defaultAlertStrength by remember {
+        mutableStateOf(AlertPreferences.getDefaultAlertStrength(context))
     }
     var watchPulseEnabled by remember {
         mutableStateOf(AlertPreferences.isWatchPulseEnabled(context))
@@ -311,17 +312,22 @@ fun MyReminderRoot(
     val voiceLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
         if (!spoken.isNullOrBlank()) {
-            val parsed = ReminderImporter.parseVoiceInput(spoken)
+            val parsed = runCatching { ReminderImporter.parseVoiceInput(spoken) }.getOrNull()
+            val finalTitle = parsed?.title?.trim()?.takeIf { it.isNotEmpty() } ?: spoken
+            val finalTrigger = parsed?.triggerTimeMillis
+            val finalRepeat = parsed?.repeatRule ?: RepeatRule()
+            val configuredStrength = AlertPreferences.getDefaultAlertStrength(context)
+
             scope.launch {
                 val now = System.currentTimeMillis()
                 val entity = ReminderEntity(
-                    title = parsed.title,
-                    triggerTimeMillis = parsed.triggerTimeMillis,
-                    repeatRuleJson = converters.repeatRuleToJson(parsed.repeatRule),
+                    title = finalTitle,
+                    triggerTimeMillis = finalTrigger,
+                    repeatRuleJson = converters.repeatRuleToJson(finalRepeat),
                     categoryId = selectedCategoryId ?: 1L,
-                    alertStrength = AlertStrength.STRONG.name,
+                    alertStrength = configuredStrength.name,
                     createdAtMillis = now,
                     lastModifiedMillis = now
                 )
@@ -330,6 +336,7 @@ fun MyReminderRoot(
                     if (newId <= 0L) error("The database did not return a reminder ID.")
                     val saved = entity.copy(id = newId)
                     if (saved.triggerTimeMillis != null) {
+                        AlarmScheduler.ensureChannels(context)
                         AlarmScheduler.scheduleReminder(context, saved)
                     }
                     ReminderWidgetProvider.notifyAllWidgets(context)
@@ -359,7 +366,6 @@ fun MyReminderRoot(
         }
     }
 
-    // Widget mic icon: jump straight into voice input
     LaunchedEffect(widgetAction) {
         if (widgetAction == ReminderWidgetProvider.ACTION_VOICE_ADD) {
             currentScreen = AppScreen.HOME
@@ -460,7 +466,7 @@ fun MyReminderRoot(
                                 repeatRuleJson = obj.optString("repeatRuleJson", "{}"),
                                 placeName = if (obj.isNull("placeName")) null else obj.optString("placeName"),
                                 categoryId = obj.optLong("categoryId", 1L),
-                                alertStrength = obj.optString("alertStrength", AlertStrength.STRONG.name),
+                                alertStrength = obj.optString("alertStrength", AlertPreferences.getDefaultAlertStrength(context).name),
                                 isStarred = obj.optBoolean("isStarred", false),
                                 isCompleted = obj.optBoolean("isCompleted", false),
                                 completedAtMillis = completedAt,
@@ -518,7 +524,7 @@ fun MyReminderRoot(
         draftPlaceName = if (openPlace) "" else null
         draftImageUri = imageUri
         draftCategoryId = catId
-        draftAlertStrength = AlertStrength.STRONG
+        draftAlertStrength = AlertPreferences.getDefaultAlertStrength(context)
         draftIsStarred = false
         currentScreen = AppScreen.EDIT
     }
@@ -544,7 +550,6 @@ fun MyReminderRoot(
             val trigger = reminder.triggerTimeMillis
             val rule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
 
-            // Repeating reminder: complete only the current occurrence, then move to the next one.
             if (!reminder.isCompleted && trigger != null && rule.enabled && rule.unit != RepeatUnit.NONE) {
                 val isCounted = rule.durationType == RepeatDurationType.COUNT
                 val remaining = if (isCounted) rule.durationCount - 1 else Int.MAX_VALUE
@@ -554,7 +559,6 @@ fun MyReminderRoot(
 
                 if (next != null) {
                     val nextRule = if (isCounted) rule.copy(durationCount = remaining) else rule
-                    // History entry so this occurrence shows up under Completed
                     val history = reminder.copy(
                         id = 0L,
                         repeatRuleJson = converters.repeatRuleToJson(RepeatRule()),
@@ -563,7 +567,6 @@ fun MyReminderRoot(
                         createdAtMillis = now,
                         lastModifiedMillis = now
                     )
-                    // The live reminder moves forward to the next occurrence
                     val advanced = reminder.copy(
                         triggerTimeMillis = next,
                         repeatRuleJson = converters.repeatRuleToJson(nextRule),
@@ -575,7 +578,6 @@ fun MyReminderRoot(
                         dao.insertReminder(history)
                         dao.updateReminder(advanced)
                     }
-                    // Clear the pending alarm / posted alert for this occurrence, then arm the next one
                     AlarmScheduler.cancelReminder(context, reminder.id)
                     try {
                         (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE)
@@ -591,7 +593,6 @@ fun MyReminderRoot(
                 }
             }
 
-            // One-time reminder, last occurrence of a series, or un-completing
             val newDone = !reminder.isCompleted
             val updated = reminder.copy(
                 isCompleted = newDone,
@@ -700,7 +701,7 @@ fun MyReminderRoot(
                                 triggerTimeMillis = parsed.triggerTimeMillis,
                                 repeatRuleJson = converters.repeatRuleToJson(parsed.repeatRule),
                                 categoryId = catId,
-                                alertStrength = AlertStrength.STRONG.name,
+                                alertStrength = AlertPreferences.getDefaultAlertStrength(context).name,
                                 createdAtMillis = now,
                                 lastModifiedMillis = now
                             )
@@ -734,6 +735,7 @@ fun MyReminderRoot(
                 onSoundVibrationSettingsClick = {
                     ringtoneTitle = AlertPreferences.getRingtoneTitle(context)
                     selectedVibrationIndex = AlertPreferences.getVibrationIndex(context)
+                    defaultAlertStrength = AlertPreferences.getDefaultAlertStrength(context)
                     watchPulseEnabled = AlertPreferences.isWatchPulseEnabled(context)
                     completedRetentionDays = AlertPreferences.getCompletedRetentionDays(context)
                     recycleRetentionDays = AlertPreferences.getRecycleRetentionDays(context)
@@ -980,7 +982,7 @@ fun MyReminderRoot(
                                         triggerTimeMillis = item.triggerTimeMillis,
                                         repeatRuleJson = converters.repeatRuleToJson(item.repeatRule),
                                         categoryId = selectedCategoryId ?: 1L,
-                                        alertStrength = AlertStrength.STRONG.name,
+                                        alertStrength = AlertPreferences.getDefaultAlertStrength(context).name,
                                         createdAtMillis = now,
                                         lastModifiedMillis = now
                                     )
@@ -1049,6 +1051,28 @@ fun MyReminderRoot(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
+                        Text("Default Alert Strength", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AlertStrength.entries.forEach { strength ->
+                                FilterChip(
+                                    selected = defaultAlertStrength == strength,
+                                    onClick = {
+                                        defaultAlertStrength = strength
+                                        AlertPreferences.setDefaultAlertStrength(context, strength)
+                                    },
+                                    label = { Text(strength.label, fontSize = 13.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = DividerGray)
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text("Alarm Ringtone", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
                         Spacer(modifier = Modifier.height(4.dp))
                         Surface(

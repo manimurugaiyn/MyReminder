@@ -21,7 +21,6 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,6 +51,7 @@ object AlertPreferences {
     private const val KEY_COMPLETED_RETENTION_DAYS = "completed_retention_days"
     private const val KEY_RECYCLE_RETENTION_DAYS = "recycle_retention_days"
     private const val KEY_WIDGET_THEME = "widget_theme_key"
+    private const val KEY_DEFAULT_ALERT_STRENGTH = "default_alert_strength"
 
     val VIBRATION_LABELS = listOf(
         "Standard Pulse",
@@ -136,6 +136,15 @@ object AlertPreferences {
 
     fun setWidgetThemeKey(context: Context, key: String) {
         prefs(context).edit().putString(KEY_WIDGET_THEME, key).apply()
+    }
+
+    fun getDefaultAlertStrength(context: Context): AlertStrength {
+        val raw = prefs(context).getString(KEY_DEFAULT_ALERT_STRENGTH, null)
+        return AlertStrength.fromName(raw ?: AlertStrength.STRONG.name)
+    }
+
+    fun setDefaultAlertStrength(context: Context, strength: AlertStrength) {
+        prefs(context).edit().putString(KEY_DEFAULT_ALERT_STRENGTH, strength.name).apply()
     }
 
     fun playTestAlert(context: Context) {

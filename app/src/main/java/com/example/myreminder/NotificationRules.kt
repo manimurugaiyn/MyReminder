@@ -127,7 +127,45 @@ object NotificationRuleStore {
 object NotificationRuleEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val recent = ConcurrentHashMap<String, Long>()
+    private const val SEEN_PREFS = "notification_rule_seen"
+    private const val SEEN_KEY = "seen_entries"
+    private val seenCache = ConcurrentHashMap<String, Long>()
+    private var seenLoaded = false
+
+    @Synchronized
+    private fun ensureSeenLoaded(context: Context) {
+        if (seenLoaded) return
+        seenLoaded = true
+        val raw = context.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE)
+            .getString(SEEN_KEY, null) ?: return
+        raw.split(";").forEach { entry ->
+            val sepIdx = entry.lastIndexOf('|')
+            if (sepIdx > 0) {
+                val k = entry.substring(0, sepIdx)
+                val ts = entry.substring(sepIdx + 1).toLongOrNull()
+                if (ts != null) seenCache[k] = ts
+            }
+        }
+    }
+
+    @Synchronized
+    private fun persistSeen(context: Context) {
+        val serialized = seenCache.entries
+            .sortedByDescending { it.value }
+            .take(400)
+            .joinToString(";") { "${it.key}|${it.value}" }
+        context.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE)
+            .edit().putString(SEEN_KEY, serialized).apply()
+    }
+
+    private fun contentFingerprint(title: String, text: String, big: String): String {
+        val normalized = "$title|$text|$big"
+            .lowercase(Locale.getDefault())
+            .replace(Regex("\\b\\d+\\s+(new|unread)\\b.*"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return normalized.hashCode().toString()
+    }
 
     /** Used by the service and by the "Test rule" box in the editor. */
     fun matches(rule: NotificationRule, packageName: String, haystackLower: String): Boolean {
@@ -149,6 +187,9 @@ object NotificationRuleEngine {
         val rules = NotificationRuleStore.load(context).filter { it.enabled }
         if (rules.isEmpty()) return
 
+        val appCtx = context.applicationContext
+        ensureSeenLoaded(appCtx)
+
         val extras = n.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
@@ -160,31 +201,52 @@ object NotificationRuleEngine {
         val haystack = listOf(title, text, big, sub, lines)
             .joinToString("\n").lowercase(Locale.getDefault())
         val now = System.currentTimeMillis()
+        val fp = contentFingerprint(title, text, big)
+        var dirty = false
 
         for (rule in rules) {
             if (!matches(rule, sbn.packageName, haystack)) continue
 
-            val key = rule.id + "|" + haystack.hashCode()
-            val last = recent[key]
-            val windowMillis = rule.dedupeMinutes.coerceAtLeast(0) * 60_000L
-            if (last != null && now - last < windowMillis) continue
-            recent[key] = now
-            prune(now)
+            val windowMillis = rule.dedupeMinutes.coerceAtLeast(1) * 60_000L
+            val notifKey = "notif_${rule.id}_${sbn.key.hashCode()}_${sbn.postTime}"
+            val activeSbnKey = "sbn_${rule.id}_${sbn.key.hashCode()}"
+            val contentKey = "fp_${rule.id}_${sbn.packageName}_$fp"
+
+            val lastExact = seenCache[notifKey]
+            val lastSbn = seenCache[activeSbnKey]
+            val lastContent = seenCache[contentKey]
+
+            if (lastExact != null ||
+                (lastSbn != null && now - lastSbn < windowMillis) ||
+                (lastContent != null && now - lastContent < windowMillis)
+            ) {
+                continue
+            }
+
+            seenCache[notifKey] = now
+            seenCache[activeSbnKey] = now
+            seenCache[contentKey] = now
+            dirty = true
 
             createReminder(
-                context.applicationContext,
+                appCtx,
                 rule,
                 title,
                 text.ifBlank { big },
                 sbn.packageName
             )
         }
+
+        if (dirty) {
+            prune(now)
+            persistSeen(appCtx)
+        }
     }
 
     private fun prune(now: Long) {
-        if (recent.size < 200) return
+        if (seenCache.size < 300) return
         val cutoff = now - 24 * 60 * 60_000L
-        recent.entries.removeIf { it.value < cutoff }
+        seenCache.entries.removeIf { it.value < cutoff }
     }
 
     private fun createReminder(

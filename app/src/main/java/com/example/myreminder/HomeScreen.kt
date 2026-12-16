@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -39,6 +40,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.*
+
+enum class ReminderSortMode(val label: String) {
+    NEXT_REMINDER("Next reminder time"),
+    CREATED_TIME("Created time")
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -75,6 +81,8 @@ fun HomeScreen(
     var quickText by remember { mutableStateOf("") }
     var showCategorySheet by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var sortMode by remember { mutableStateOf(ReminderSortMode.NEXT_REMINDER) }
     var quickCategoryId by remember { mutableStateOf(selectedCategoryId ?: 1L) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
@@ -116,24 +124,39 @@ fun HomeScreen(
         else -> categories.firstOrNull { it.id == selectedCategoryId }?.name ?: "My reminders"
     }
 
-    val displayedReminders = remember(activeReminders, completedReminders, deletedReminders, selectedCategoryId, showCompleted, showRecycle, searchQuery) {
+    val displayedReminders = remember(activeReminders, completedReminders, deletedReminders, selectedCategoryId, showCompleted, showRecycle, searchQuery, sortMode) {
         val base = when {
             showRecycle -> deletedReminders
             showCompleted -> completedReminders
             selectedCategoryId == null -> activeReminders
             else -> activeReminders.filter { it.categoryId == selectedCategoryId }
         }
-        if (searchQuery.isBlank()) base
+        val filtered = if (searchQuery.isBlank()) base
         else base.filter { it.title.contains(searchQuery, ignoreCase = true) }
+
+        if (showRecycle || showCompleted) {
+            filtered
+        } else {
+            when (sortMode) {
+                ReminderSortMode.NEXT_REMINDER -> filtered.sortedWith(
+                    compareBy<ReminderEntity>(
+                        { it.triggerTimeMillis == null },
+                        { it.triggerTimeMillis ?: Long.MAX_VALUE },
+                        { -it.createdAtMillis }
+                    )
+                )
+                ReminderSortMode.CREATED_TIME -> filtered.sortedByDescending { it.createdAtMillis }
+            }
+        }
     }
 
     val now = System.currentTimeMillis()
-    val pastReminders = remember(displayedReminders, showCompleted, showRecycle, now) {
-        if (showCompleted || showRecycle) emptyList()
+    val pastReminders = remember(displayedReminders, showCompleted, showRecycle, now, sortMode) {
+        if (showCompleted || showRecycle || sortMode == ReminderSortMode.CREATED_TIME) emptyList()
         else displayedReminders.filter { !it.isCompleted && it.triggerTimeMillis != null && it.triggerTimeMillis < now }
     }
-    val upcomingOrNoTime = remember(displayedReminders, showCompleted, showRecycle, now) {
-        if (showCompleted || showRecycle) displayedReminders
+    val upcomingOrNoTime = remember(displayedReminders, showCompleted, showRecycle, now, sortMode) {
+        if (showCompleted || showRecycle || sortMode == ReminderSortMode.CREATED_TIME) displayedReminders
         else displayedReminders.filter { it.isCompleted || it.triggerTimeMillis == null || it.triggerTimeMillis >= now }
     }
 
@@ -176,6 +199,50 @@ fun HomeScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!showCompleted && !showRecycle) {
+                            Box {
+                                IconButton(onClick = { showSortMenu = true }) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Sort,
+                                        contentDescription = "Sort reminders",
+                                        tint = TextPrimary
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                    containerColor = CardWhite
+                                ) {
+                                    ReminderSortMode.entries.forEach { mode ->
+                                        val isSelected = sortMode == mode
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = mode.label,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (isSelected) AccentBlue else TextPrimary
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = AccentBlue,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                sortMode = mode
+                                                showSortMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         IconButton(onClick = {
                             isSearching = !isSearching
                             if (!isSearching) searchQuery = ""
@@ -482,9 +549,12 @@ fun HomeScreen(
                         }
                     }
                     items(upcomingOrNoTime, key = { "active_${it.id}_${it.lastModifiedMillis}" }) { reminder ->
+                        val itemIsPast = !reminder.isCompleted &&
+                            reminder.triggerTimeMillis != null &&
+                            reminder.triggerTimeMillis < now
                         SwipeableReminderCard(
                             reminder = reminder,
-                            isPast = false,
+                            isPast = itemIsPast,
                             converters = converters,
                             onToggleComplete = { onToggleComplete(reminder) },
                             onClick = { onOpenDetail(reminder) },
@@ -680,7 +750,6 @@ fun HomeScreen(
     }
 }
 
-/** Share of the card width that must be swiped before it moves to the recycle bin. */
 private const val REQUIRED_SWIPE_FRACTION = 0.85f
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -696,7 +765,6 @@ private fun SwipeableReminderCard(
 ) {
     val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeftToDelete)
 
-    // A wider touch slop means a mostly-vertical scroll is no longer mistaken for a sideways swipe
     val baseConfig = androidx.compose.ui.platform.LocalViewConfiguration.current
     val swipeConfig = remember(baseConfig) {
         object : androidx.compose.ui.platform.ViewConfiguration by baseConfig {
@@ -717,7 +785,6 @@ private fun SwipeableReminderCard(
                         } catch (_: Exception) {
                             0f
                         }
-                        // Fast flicks and short drags are ignored: ~85% of the width is required
                         if (widthPx > 0f && kotlin.math.abs(offset) / widthPx >= REQUIRED_SWIPE_FRACTION - 0.03f) {
                             currentOnSwipeLeft()
                         }
@@ -904,9 +971,15 @@ fun ReminderCard(
 ) {
     val checklist = remember(reminder.checklistJson) { converters.jsonToChecklist(reminder.checklistJson) }
     val repeatRule = remember(reminder.repeatRuleJson) { converters.jsonToRepeatRule(reminder.repeatRuleJson) }
+    val hasNoTime = reminder.triggerTimeMillis == null && !reminder.isCompleted
 
     Surface(
-        color = if (isPast) (if (isSystemInDarkTheme()) Color(0xFF2A2A30) else Color(0xFFEDEDED)) else CardWhite,
+        color = when {
+            isPast -> if (isSystemInDarkTheme()) Color(0xFF2A2A30) else Color(0xFFEDEDED)
+            hasNoTime -> if (isSystemInDarkTheme()) Color(0xFF23252E) else Color(0xFFF3F6FC)
+            else -> CardWhite
+        },
+        border = if (hasNoTime) BorderStroke(1.dp, AccentBlue.copy(alpha = 0.25f)) else null,
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -969,7 +1042,7 @@ fun ReminderCard(
                     }
                 }
 
-                reminder.triggerTimeMillis?.let { millis ->
+                if (reminder.triggerTimeMillis != null) {
                     Spacer(modifier = Modifier.height(4.dp))
                     val fmt = if (reminder.isAllDay) {
                         SimpleDateFormat("EEE, MMM d", Locale.getDefault())
@@ -977,11 +1050,36 @@ fun ReminderCard(
                         SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
                     }
                     Text(
-                        text = fmt.format(Date(millis)),
+                        text = fmt.format(Date(reminder.triggerTimeMillis)),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (isPast) PastTimeOrange else AccentBlue
                     )
+                } else if (!reminder.isCompleted) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        color = AccentBlue.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Schedule,
+                                contentDescription = null,
+                                tint = AccentBlue,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "No time set",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentBlue
+                            )
+                        }
+                    }
                 }
 
                 if (repeatRule.unit != RepeatUnit.NONE) {
