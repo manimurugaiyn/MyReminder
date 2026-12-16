@@ -66,6 +66,8 @@ fun CreateEditScreen(
     var showAlertMenu by remember { mutableStateOf(false) }
     var showCategoryMenu by remember { mutableStateOf(false) }
     var isPlaceExpanded by remember { mutableStateOf(placeName.isNotEmpty()) }
+    val showPresetTimes = remember { AlertPreferences.isShowPresetTimes(context) }
+    val showPresetPlaces = remember { AlertPreferences.isShowPresetPlaces(context) }
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -372,6 +374,59 @@ fun CreateEditScreen(
                         color = TextSecondary
                     )
                 }
+
+                if (showPresetTimes) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 40.dp, bottom = 14.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onIsAllDayChange(false)
+                                onTriggerMillisChange(System.currentTimeMillis() + 3600_000L)
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("In 1 hour", fontSize = 14.sp, color = TextPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cal = Calendar.getInstance().apply {
+                                    set(Calendar.HOUR_OF_DAY, 18)
+                                    set(Calendar.MINUTE, 0)
+                                    set(Calendar.SECOND, 0)
+                                    if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
+                                }
+                                onIsAllDayChange(false)
+                                onTriggerMillisChange(cal.timeInMillis)
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("Tonight 6 PM", fontSize = 14.sp, color = TextPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cal = Calendar.getInstance().apply {
+                                    add(Calendar.DAY_OF_YEAR, 1)
+                                    set(Calendar.HOUR_OF_DAY, 9)
+                                    set(Calendar.MINUTE, 0)
+                                    set(Calendar.SECOND, 0)
+                                }
+                                onIsAllDayChange(false)
+                                onTriggerMillisChange(cal.timeInMillis)
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("Tomorrow 9 AM", fontSize = 14.sp, color = TextPrimary)
+                        }
+                    }
+                }
             } else {
                 Column(
                     modifier = Modifier
@@ -433,7 +488,12 @@ fun CreateEditScreen(
                         }
                         Switch(
                             checked = isAllDay,
-                            onCheckedChange = { onIsAllDayChange(it) }
+                            onCheckedChange = { checked ->
+                                onIsAllDayChange(checked)
+                                if (checked) {
+                                    onTriggerMillisChange(AlertPreferences.applyAllDayTime(context, triggerMillis))
+                                }
+                            }
                         )
                     }
 
@@ -480,7 +540,7 @@ fun CreateEditScreen(
                         }
                     }
 
-                    if (!isAllDay) {
+                    if (!isAllDay && showPresetTimes) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier
@@ -557,44 +617,92 @@ fun CreateEditScreen(
                         color = TextSecondary
                     )
                 }
+
+                if (showPresetPlaces) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 40.dp, bottom = 14.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("Home", "Work", "Gym", "Grocery Store").forEach { preset ->
+                            OutlinedButton(
+                                onClick = {
+                                    onPlaceNameChange(preset)
+                                    isPlaceExpanded = true
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(preset, fontSize = 14.sp, color = TextPrimary)
+                            }
+                        }
+                    }
+                }
             } else {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(vertical = 14.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.LocationOn,
-                        contentDescription = "Place",
-                        tint = TextPrimary
-                    )
-                    Spacer(modifier = Modifier.width(16.dp))
-                    BasicTextField(
-                        value = placeName.trimStart(),
-                        onValueChange = { onPlaceNameChange(it) },
-                        textStyle = TextStyle(fontSize = 17.sp, color = TextPrimary),
-                        modifier = Modifier.weight(1f),
-                        decorationBox = { inner ->
-                            if (placeName.isBlank()) {
-                                Text("Enter place or address", fontSize = 17.sp, color = Color(0xFF9E9E9E))
-                            }
-                            inner()
-                        }
-                    )
-                    IconButton(
-                        onClick = {
-                            onPlaceNameChange("")
-                            isPlaceExpanded = false
-                        },
-                        modifier = Modifier.size(28.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Clear place",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Outlined.LocationOn,
+                            contentDescription = "Place",
+                            tint = TextPrimary
                         )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        BasicTextField(
+                            value = placeName.trimStart(),
+                            onValueChange = { onPlaceNameChange(it) },
+                            textStyle = TextStyle(fontSize = 17.sp, color = TextPrimary),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (placeName.isBlank()) {
+                                    Text("Enter place or address", fontSize = 17.sp, color = Color(0xFF9E9E9E))
+                                }
+                                inner()
+                            }
+                        )
+                        IconButton(
+                            onClick = {
+                                onPlaceNameChange("")
+                                isPlaceExpanded = false
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear place",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    if (showPresetPlaces) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 40.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("Home", "Work", "Gym", "Grocery Store").forEach { preset ->
+                                OutlinedButton(
+                                    onClick = { onPlaceNameChange(preset) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text(preset, fontSize = 14.sp, color = TextPrimary)
+                                }
+                            }
+                        }
                     }
                 }
             }

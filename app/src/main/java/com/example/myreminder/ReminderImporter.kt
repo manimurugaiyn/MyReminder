@@ -54,12 +54,65 @@ object ReminderImporter {
 
         val now = Calendar.getInstance()
         var detectedTimeMillis: Long? = null
+        var detectedRepeat = RepeatRule(unit = RepeatUnit.NONE)
         var titlePart = cleaned
 
+        // 1) Strip conversational command prefixes like:
+        //    "Create a reminder . to check jobs..." / "Need a reminder . to check cash" / "Remind me to..."
+        val prefixRegex = Regex(
+            """(?i)^(?:please\s+)?(?:(?:create|add|set|make|need|i\s+need|want|i\s+want)\s+(?:a\s+|an\s+|new\s+)?reminder|remind\s+me)\s*[.,:;!-]*\s*(?:to\s+|for\s+|about\s+|that\s+)?"""
+        )
+        titlePart = titlePart.replace(prefixRegex, "").trim()
+
+        // 2) Extract spoken repeat clauses like:
+        //    "and set this reminder to repeat every 10 minutes"
+        //    "and repeat the reminder for every 10 minutes"
+        //    "repeat every week on Monday, Wednesday"
+        val spokenRepeatRegex = Regex(
+            """(?i)(?:[.,;]\s*|\s+(?:and|with)\s+)?(?:(?:set\s+(?:this|the)\s+reminder\s+(?:to\s+)?|repeat\s+(?:this|the)\s+reminder\s+(?:for\s+)?|repeating\s+|repeat\s+))?every\s+(?:(\d+|a|an|other)\s+)?(minute|minutes|min|mins|hour|hours|hr|hrs|day|days|week|weeks|month|months|year|years)\b((?:\s+on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)(?:\s*(?:,|and)\s*(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?))*)?)"""
+        )
+        val repMatch = spokenRepeatRegex.find(titlePart)
+        if (repMatch != null) {
+            val rawCount = repMatch.groupValues[1].lowercase(Locale.getDefault())
+            val interval = when (rawCount) {
+                "", "a", "an" -> 1
+                "other" -> 2
+                else -> (rawCount.toIntOrNull() ?: 1).coerceAtLeast(1)
+            }
+            val unitWord = repMatch.groupValues[2].lowercase(Locale.getDefault())
+            val unit = when {
+                unitWord.startsWith("min") -> RepeatUnit.MINUTE
+                unitWord.startsWith("hour") || unitWord.startsWith("hr") -> RepeatUnit.HOUR
+                unitWord.startsWith("day") -> RepeatUnit.DAY
+                unitWord.startsWith("week") -> RepeatUnit.WEEK
+                unitWord.startsWith("month") -> RepeatUnit.MONTH
+                else -> RepeatUnit.YEAR
+            }
+            val onDaysTail = repMatch.groupValues[3]
+            val weekDays = if (unit == RepeatUnit.WEEK && onDaysTail.isNotBlank()) {
+                Regex("""(?i)\b(sun|mon|tue|wed|thu|fri|sat)""").findAll(onDaysTail)
+                    .map { DAY_ABBR.indexOf(it.value.lowercase(Locale.US)) + 1 }
+                    .filter { it in 1..7 }
+                    .distinct()
+                    .sorted()
+                    .toList()
+            } else {
+                emptyList()
+            }
+            detectedRepeat = RepeatRule(
+                enabled = true,
+                interval = interval,
+                unit = unit,
+                weekDays = weekDays
+            )
+            titlePart = titlePart.removeRange(repMatch.range).trim()
+        }
+
+        // 3) Extract relative duration: "in 15 minutes" / "in 2 hours"
         val inDurationRegex = Regex(
             """(?i)\b(?:in)\s+(\d+)\s+(minute|minutes|min|mins|hour|hours|hr|hrs)\b"""
         )
-        val inMatch = inDurationRegex.find(cleaned)
+        val inMatch = inDurationRegex.find(titlePart)
         if (inMatch != null) {
             val amount = inMatch.groupValues[1].toIntOrNull() ?: 0
             val unitStr = inMatch.groupValues[2].lowercase(Locale.getDefault())
@@ -72,9 +125,10 @@ object ReminderImporter {
             cal.set(Calendar.SECOND, 0)
             cal.set(Calendar.MILLISECOND, 0)
             detectedTimeMillis = cal.timeInMillis
-            titlePart = cleaned.removeRange(inMatch.range).trim()
+            titlePart = titlePart.removeRange(inMatch.range).trim()
         }
 
+        // 4) Extract clock time: "at 10:00 AM" / "5 PM"
         val timeRegex = Regex(
             """(?i)\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b"""
         )
@@ -92,6 +146,7 @@ object ReminderImporter {
             titlePart = titlePart.removeRange(timeMatch.range).trim()
         }
 
+        // 5) Extract day keyword: "today" / "tomorrow" / "tonight"
         val dayRegex = Regex("""(?i)\b(today|tomorrow|tonight)\b""")
         val dayMatch = dayRegex.find(titlePart)
         var dayOffset: Int? = null
@@ -118,11 +173,29 @@ object ReminderImporter {
                 cal.add(Calendar.DAY_OF_YEAR, 1)
             }
             detectedTimeMillis = cal.timeInMillis
+        } else if (detectedTimeMillis == null && detectedRepeat.enabled && detectedRepeat.unit != RepeatUnit.NONE) {
+            // Repeating voice reminder without an explicit clock time starts at the next interval
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            when (detectedRepeat.unit) {
+                RepeatUnit.MINUTE -> cal.add(Calendar.MINUTE, detectedRepeat.interval)
+                RepeatUnit.HOUR -> cal.add(Calendar.HOUR_OF_DAY, detectedRepeat.interval)
+                RepeatUnit.DAY -> cal.add(Calendar.DAY_OF_YEAR, detectedRepeat.interval)
+                RepeatUnit.WEEK -> cal.add(Calendar.WEEK_OF_YEAR, detectedRepeat.interval)
+                RepeatUnit.MONTH -> cal.add(Calendar.MONTH, detectedRepeat.interval)
+                RepeatUnit.YEAR -> cal.add(Calendar.YEAR, detectedRepeat.interval)
+                RepeatUnit.NONE -> {}
+            }
+            detectedTimeMillis = cal.timeInMillis
         }
 
         val finalTitle = titlePart
-            .replace(Regex("""^(to|about|that)\s+""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+(at|on|by)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^[.,:;!-]+\s*"""), "")
+            .replace(Regex("""^(to|about|that|for)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:and|at|on|by|for)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""[.,;]+$"""), "")
             .replace(Regex("""\s{2,}"""), " ")
             .trim()
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
@@ -130,7 +203,7 @@ object ReminderImporter {
         return ImportedReminderCandidate(
             title = finalTitle.ifBlank { cleaned },
             triggerTimeMillis = detectedTimeMillis,
-            repeatRule = RepeatRule(unit = RepeatUnit.NONE)
+            repeatRule = detectedRepeat
         )
     }
 
@@ -190,11 +263,6 @@ object ReminderImporter {
         }
     }
 
-    /**
-     * Runs OCR on overlapping horizontal slices. Small screenshots are upscaled slice by slice
-     * (small grey date/repeat text is what ML Kit misreads most). All coordinates returned are
-     * in the original bitmap's pixel space.
-     */
     private fun runTiledOcr(recognizer: TextRecognizer, bitmap: Bitmap): List<OcrRow> {
         val allRows = mutableListOf<OcrRow>()
         val srcW = bitmap.width
@@ -236,7 +304,6 @@ object ReminderImporter {
             y += (srcSlice - srcOverlap).coerceAtLeast(200)
         }
 
-        // Remove duplicates produced by the slice overlap.
         val sorted = allRows.sortedWith(compareBy({ it.top }, { it.left }))
         val kept = mutableListOf<OcrRow>()
         for (row in sorted) {
@@ -251,7 +318,6 @@ object ReminderImporter {
         return kept
     }
 
-    /** Joins OCR fragments that sit on the same visual line (left to right). */
     private fun clusterIntoVisualLines(rows: List<OcrRow>): List<OcrRow> {
         if (rows.isEmpty()) return emptyList()
         val sorted = rows.sortedBy { it.top }
@@ -290,10 +356,6 @@ object ReminderImporter {
         return out
     }
 
-    // ---------------------------------------------------------------------
-    // Card assembly: title line, then date/time line, then repeat line
-    // ---------------------------------------------------------------------
-
     private fun buildCandidates(rows: List<OcrRow>): List<ImportedReminderCandidate> {
         val out = mutableListOf<ImportedReminderCandidate>()
         var cur: Draft? = null
@@ -324,7 +386,6 @@ object ReminderImporter {
             val d = cur
 
             if (p.title.isBlank()) {
-                // Date / time / repeat only: attach to the card above.
                 if (d != null) {
                     if (d.millis == null && p.millis != null) d.millis = p.millis
                     if (d.repeat == null && p.repeat != null) d.repeat = p.repeat
@@ -358,14 +419,12 @@ object ReminderImporter {
     private const val DOW_PAT =
         "Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:r(?:s(?:day)?)?)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?"
 
-    // groups: 1 dow, 2 month, 3 day, 4 year, 5 hour, 6 minute, 7 a/p
     private val DATE_REGEX = Regex(
         "(?i)(?<![A-Za-z])(?:($DOW_PAT)\\.?,?\\s+)?($MONTH_PAT)\\.?\\s+($DIG{1,2})(?:st|nd|rd|th)?" +
             "(?:\\s*,?\\s*([0-9OoIlzZ]{4}))?" +
             "(?:\\s*,?\\s*(?:at\\s+)?($DIG{1,2})\\s*[:.]\\s*($DIG{2})\\s*([ap])\\.?\\s*m\\.?)?(?![A-Za-z0-9])"
     )
 
-    // groups: 1 word, 2 hour, 3 minute, 4 a/p
     private val REL_REGEX = Regex(
         "(?i)(?<![A-Za-z])(today|tomorrow|yesterday)" +
             "(?:\\s*,?\\s*($DIG{1,2})\\s*[:.]\\s*($DIG{2})\\s*([ap])\\.?\\s*m\\.?)?(?![A-Za-z0-9])"
@@ -390,7 +449,6 @@ object ReminderImporter {
     private val DAY_ABBR = listOf("sun", "mon", "tue", "wed", "thu", "fri", "sat")
     private val MON_ABBR = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
-    /** Toolbars, section headers ("Today", "Next 7 days", "Jan 2027"), footer bars, stray glyphs. */
     private fun isNoise(raw: String): Boolean {
         val t = raw.replace(Regex("^[^A-Za-z0-9]+"), "").replace(Regex("[^A-Za-z0-9]+$"), "").trim()
         val l = t.lowercase(Locale.US)
@@ -406,7 +464,6 @@ object ReminderImporter {
         var repeat: RepeatRule? = null
         var millis: Long? = null
 
-        // 1) repeat text ("Every week on Mon, Thu"), possibly after OCR icon junk like "G" / "3" / "j"
         val rm = REPEAT_REGEX.find(t)
         if (rm != null) {
             var seg = t.substring(rm.range.first)
@@ -416,7 +473,6 @@ object ReminderImporter {
             t = stripTrailingJunk(t.substring(0, rm.range.first).trim())
         }
 
-        // 2) absolute date: "Fri, Dec 18, 3:00 PM" (only if it is the whole row or trails the title)
         for (m in DATE_REGEX.findAll(t).toList().asReversed()) {
             val after = t.substring(m.range.last + 1)
             if (after.any { it.isLetterOrDigit() }) continue
@@ -430,7 +486,6 @@ object ReminderImporter {
             break
         }
 
-        // 3) relative date: "Tomorrow, 8:33 AM"
         if (millis == null) {
             for (m in REL_REGEX.findAll(t).toList().asReversed()) {
                 val after = t.substring(m.range.last + 1)
@@ -446,7 +501,6 @@ object ReminderImporter {
             }
         }
 
-        // 4) time only ("2:25 PM", shown under the "Today" header)
         if (millis == null) {
             val tm = TIME_ONLY_REGEX.find(t)
             if (tm != null) {
@@ -473,10 +527,8 @@ object ReminderImporter {
 
     private fun cleanTitle(s: String): String {
         var t = s.trim().trim(',', ';', '-', '\u2013', '\u00B7', '\u2022').trim()
-        // leading checkbox / bullet glyph read as a character
         t = t.replace(Regex("^[0OoQ|\u2022\u25CB\u25EF\u25E6<>()\\[\\]]\\s+(?=\\S{2})"), "")
         t = t.replace(Regex("\\s+"), " ").trim()
-        // wrapped/tiled text repeated twice: "Wash hood filter Wash hood filter"
         val tokens = t.split(" ")
         if (tokens.size >= 2 && tokens.size % 2 == 0) {
             val half = tokens.size / 2
@@ -486,11 +538,6 @@ object ReminderImporter {
         }
         return if (t.count { it.isLetter() } < 2) "" else t
     }
-
-    // ---------------------------------------------------------------------
-    // Date helpers (regex based; no SimpleDateFormat prefix-parsing, which turned
-    // "Dec 19, 11:00 AM" into the year 0011 and dropped the time)
-    // ---------------------------------------------------------------------
 
     private fun dig(s: String?): Int? {
         if (s.isNullOrEmpty()) return null
@@ -521,7 +568,7 @@ object ReminderImporter {
                 clear()
                 set(y, mon, d, h, mi, 0)
                 set(Calendar.MILLISECOND, 0)
-                timeInMillis // validates
+                timeInMillis
             }
         } catch (_: Exception) {
             null
@@ -602,10 +649,6 @@ object ReminderImporter {
         cal.set(Calendar.MILLISECOND, 0)
         return cal.timeInMillis
     }
-
-    // ---------------------------------------------------------------------
-    // Repeat text -> RepeatRule (enabled = true, otherwise the app shows "Does not repeat")
-    // ---------------------------------------------------------------------
 
     private fun parseRepeat(raw: String): RepeatRule? {
         val t = raw.lowercase(Locale.US).replace(Regex("^[a-z]very"), "every").trim()

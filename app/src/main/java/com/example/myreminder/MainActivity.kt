@@ -1,6 +1,7 @@
 package com.example.myreminder
 
 import android.Manifest
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.RingtoneManager
@@ -27,12 +28,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -241,14 +244,29 @@ fun MyReminderRoot(
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
+    var showPresetTimes by remember {
+        mutableStateOf(AlertPreferences.isShowPresetTimes(context))
+    }
+    var showPresetPlaces by remember {
+        mutableStateOf(AlertPreferences.isShowPresetPlaces(context))
+    }
+    var defaultAlertStrength by remember {
+        mutableStateOf(AlertPreferences.getDefaultAlertStrength(context))
+    }
+    var selectedAlertBgPreset by remember {
+        mutableStateOf(AlertPreferences.getAlertBackgroundPreset(context))
+    }
+    var alertBgImageUri by remember {
+        mutableStateOf(AlertPreferences.getAlertBackgroundImageUri(context))
+    }
+    var allDayAlertTimeLabel by remember {
+        mutableStateOf(AlertPreferences.formatAllDayAlertTime(context))
+    }
     var ringtoneTitle by remember {
         mutableStateOf(AlertPreferences.getRingtoneTitle(context))
     }
     var selectedVibrationIndex by remember {
         mutableIntStateOf(AlertPreferences.getVibrationIndex(context))
-    }
-    var defaultAlertStrength by remember {
-        mutableStateOf(AlertPreferences.getDefaultAlertStrength(context))
     }
     var watchPulseEnabled by remember {
         mutableStateOf(AlertPreferences.isWatchPulseEnabled(context))
@@ -309,6 +327,21 @@ fun MyReminderRoot(
         }
     }
 
+    val alertBgPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            AlertPreferences.setAlertBackgroundImageUri(context, uri.toString())
+            alertBgImageUri = uri.toString()
+        }
+    }
+
     val voiceLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -340,11 +373,15 @@ fun MyReminderRoot(
                         AlarmScheduler.scheduleReminder(context, saved)
                     }
                     ReminderWidgetProvider.notifyAllWidgets(context)
-                    val msg = if (saved.triggerTimeMillis != null) {
-                        val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
-                        "Saved: ${saved.title} (${fmt.format(Date(saved.triggerTimeMillis))})"
-                    } else {
-                        "Saved: ${saved.title}"
+                    val msg = buildString {
+                        append("Saved: ${saved.title}")
+                        if (saved.triggerTimeMillis != null) {
+                            val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
+                            append(" (${fmt.format(Date(saved.triggerTimeMillis))})")
+                        }
+                        if (finalRepeat.enabled && finalRepeat.unit != RepeatUnit.NONE) {
+                            append(" • Repeats every ${finalRepeat.interval} ${finalRepeat.unit.pluralLabel}")
+                        }
                     }
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
@@ -358,7 +395,7 @@ fun MyReminderRoot(
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder (e.g., Pay bill tomorrow at 9 AM)")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reminder (e.g., Check jobs every 10 minutes)")
             }
             voiceLauncher.launch(intent)
         } catch (_: Exception) {
@@ -733,9 +770,14 @@ fun MyReminderRoot(
                     restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
                 },
                 onSoundVibrationSettingsClick = {
+                    showPresetTimes = AlertPreferences.isShowPresetTimes(context)
+                    showPresetPlaces = AlertPreferences.isShowPresetPlaces(context)
+                    defaultAlertStrength = AlertPreferences.getDefaultAlertStrength(context)
+                    selectedAlertBgPreset = AlertPreferences.getAlertBackgroundPreset(context)
+                    alertBgImageUri = AlertPreferences.getAlertBackgroundImageUri(context)
+                    allDayAlertTimeLabel = AlertPreferences.formatAllDayAlertTime(context)
                     ringtoneTitle = AlertPreferences.getRingtoneTitle(context)
                     selectedVibrationIndex = AlertPreferences.getVibrationIndex(context)
-                    defaultAlertStrength = AlertPreferences.getDefaultAlertStrength(context)
                     watchPulseEnabled = AlertPreferences.isWatchPulseEnabled(context)
                     completedRetentionDays = AlertPreferences.getCompletedRetentionDays(context)
                     recycleRetentionDays = AlertPreferences.getRecycleRetentionDays(context)
@@ -782,7 +824,11 @@ fun MyReminderRoot(
                 onSave = {
                     scope.launch {
                         val now = System.currentTimeMillis()
-                        val finalTrigger = draftTriggerMillis
+                        val finalTrigger = if (draftIsAllDay && draftTriggerMillis != null) {
+                            AlertPreferences.applyAllDayTime(context, draftTriggerMillis!!)
+                        } else {
+                            draftTriggerMillis
+                        }
                         val existing = editingReminderId?.let { id ->
                             (activeReminders + completedReminders + deletedReminders).firstOrNull { it.id == id }
                         }
@@ -1044,14 +1090,51 @@ fun MyReminderRoot(
                 showSettingsDialog = false
             },
             containerColor = CardWhite,
-            title = { Text("Settings & Sound", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("Reminder settings", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 460.dp),
+                    modifier = Modifier.heightIn(max = 480.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
-                        Text("Default Alert Strength", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Text("Presets", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Show preset times", color = TextPrimary, fontSize = 15.sp)
+                            Switch(
+                                checked = showPresetTimes,
+                                onCheckedChange = { enabled ->
+                                    showPresetTimes = enabled
+                                    AlertPreferences.setShowPresetTimes(context, enabled)
+                                }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Show preset places", color = TextPrimary, fontSize = 15.sp)
+                            Switch(
+                                checked = showPresetPlaces,
+                                onCheckedChange = { enabled ->
+                                    showPresetPlaces = enabled
+                                    AlertPreferences.setShowPresetPlaces(context, enabled)
+                                }
+                            )
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = DividerGray)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("Alert type", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1065,6 +1148,110 @@ fun MyReminderRoot(
                                         AlertPreferences.setDefaultAlertStrength(context, strength)
                                     },
                                     label = { Text(strength.label, fontSize = 13.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        Text("Alert background", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                        Text(
+                            "Choose an image or color for the background of your alerts.",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AlertBackgroundPreset.entries.forEach { preset ->
+                                val isSelected = alertBgImageUri == null && selectedAlertBgPreset == preset
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            Brush.verticalGradient(listOf(preset.startColor, preset.endColor))
+                                        )
+                                        .border(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = if (isSelected) AccentBlue else DividerGray,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable {
+                                            alertBgImageUri = null
+                                            selectedAlertBgPreset = preset
+                                            AlertPreferences.setAlertBackgroundPreset(context, preset)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = preset.label,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                color = BgGray,
+                                shape = RoundedCornerShape(10.dp),
+                                border = if (alertBgImageUri != null) {
+                                    androidx.compose.foundation.BorderStroke(2.dp, AccentBlue)
+                                } else null,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clickable {
+                                        alertBgPickerLauncher.launch(arrayOf("image/*"))
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Image,
+                                        contentDescription = "Choose image",
+                                        tint = AccentBlue,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Surface(
+                            color = BgGray,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    TimePickerDialog(
+                                        context,
+                                        { _, hour, minute ->
+                                            AlertPreferences.setAllDayAlertTime(context, hour, minute)
+                                            allDayAlertTimeLabel = AlertPreferences.formatAllDayAlertTime(context)
+                                        },
+                                        AlertPreferences.getAllDayAlertHour(context),
+                                        AlertPreferences.getAllDayAlertMinute(context),
+                                        false
+                                    ).show()
+                                }
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "Alert time for all-day reminders",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = allDayAlertTimeLabel,
+                                    fontSize = 13.sp,
+                                    color = AccentBlue
                                 )
                             }
                         }

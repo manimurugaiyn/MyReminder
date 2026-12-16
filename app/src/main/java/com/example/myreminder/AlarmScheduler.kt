@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -21,6 +22,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,7 +32,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -38,10 +44,28 @@ import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+enum class AlertBackgroundPreset(
+    val label: String,
+    val startColor: Color,
+    val endColor: Color
+) {
+    AURORA("Aurora Dusk", Color(0xFF0D2B36), Color(0xFF8D7B47)),
+    MIDNIGHT("Midnight Blue", Color(0xFF0F172A), Color(0xFF1E3A8A)),
+    FOREST("Deep Forest", Color(0xFF0B291E), Color(0xFF1F6E4A)),
+    CRIMSON("Warm Ember", Color(0xFF2B1117), Color(0xFF7F1D1D)),
+    OBSIDIAN("Classic Dark", Color(0xFF121212), Color(0xFF262626));
+
+    companion object {
+        fun fromKey(key: String?): AlertBackgroundPreset =
+            entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: AURORA
+    }
+}
 
 object AlertPreferences {
     private const val PREFS_NAME = "myreminder_alert_prefs"
@@ -52,6 +76,12 @@ object AlertPreferences {
     private const val KEY_RECYCLE_RETENTION_DAYS = "recycle_retention_days"
     private const val KEY_WIDGET_THEME = "widget_theme_key"
     private const val KEY_DEFAULT_ALERT_STRENGTH = "default_alert_strength"
+    private const val KEY_SHOW_PRESET_TIMES = "show_preset_times"
+    private const val KEY_SHOW_PRESET_PLACES = "show_preset_places"
+    private const val KEY_ALERT_BG_PRESET = "alert_bg_preset"
+    private const val KEY_ALERT_BG_IMAGE_URI = "alert_bg_image_uri"
+    private const val KEY_ALL_DAY_HOUR = "all_day_alert_hour"
+    private const val KEY_ALL_DAY_MINUTE = "all_day_alert_minute"
 
     val VIBRATION_LABELS = listOf(
         "Standard Pulse",
@@ -145,6 +175,70 @@ object AlertPreferences {
 
     fun setDefaultAlertStrength(context: Context, strength: AlertStrength) {
         prefs(context).edit().putString(KEY_DEFAULT_ALERT_STRENGTH, strength.name).apply()
+    }
+
+    fun isShowPresetTimes(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SHOW_PRESET_TIMES, true)
+
+    fun setShowPresetTimes(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHOW_PRESET_TIMES, show).apply()
+    }
+
+    fun isShowPresetPlaces(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SHOW_PRESET_PLACES, true)
+
+    fun setShowPresetPlaces(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHOW_PRESET_PLACES, show).apply()
+    }
+
+    fun getAlertBackgroundPreset(context: Context): AlertBackgroundPreset =
+        AlertBackgroundPreset.fromKey(prefs(context).getString(KEY_ALERT_BG_PRESET, null))
+
+    fun setAlertBackgroundPreset(context: Context, preset: AlertBackgroundPreset) {
+        prefs(context).edit()
+            .putString(KEY_ALERT_BG_PRESET, preset.name)
+            .remove(KEY_ALERT_BG_IMAGE_URI)
+            .apply()
+    }
+
+    fun getAlertBackgroundImageUri(context: Context): String? =
+        prefs(context).getString(KEY_ALERT_BG_IMAGE_URI, null)?.takeIf { it.isNotBlank() }
+
+    fun setAlertBackgroundImageUri(context: Context, uri: String?) {
+        prefs(context).edit().putString(KEY_ALERT_BG_IMAGE_URI, uri ?: "").apply()
+    }
+
+    fun getAllDayAlertHour(context: Context): Int =
+        prefs(context).getInt(KEY_ALL_DAY_HOUR, 9).coerceIn(0, 23)
+
+    fun getAllDayAlertMinute(context: Context): Int =
+        prefs(context).getInt(KEY_ALL_DAY_MINUTE, 0).coerceIn(0, 59)
+
+    fun setAllDayAlertTime(context: Context, hour: Int, minute: Int) {
+        prefs(context).edit()
+            .putInt(KEY_ALL_DAY_HOUR, hour.coerceIn(0, 23))
+            .putInt(KEY_ALL_DAY_MINUTE, minute.coerceIn(0, 59))
+            .apply()
+    }
+
+    fun formatAllDayAlertTime(context: Context): String {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, getAllDayAlertHour(context))
+            set(Calendar.MINUTE, getAllDayAlertMinute(context))
+        }
+        val timeText = SimpleDateFormat("h:mm a", Locale.getDefault()).format(cal.time)
+        return "Day of reminder at $timeText"
+    }
+
+    fun applyAllDayTime(context: Context, dateMillis: Long): Long {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = dateMillis
+            set(Calendar.HOUR_OF_DAY, getAllDayAlertHour(context))
+            set(Calendar.MINUTE, getAllDayAlertMinute(context))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
     }
 
     fun playTestAlert(context: Context) {
@@ -291,10 +385,15 @@ object AlarmScheduler {
     }
 
     fun scheduleReminder(context: Context, reminder: ReminderEntity) {
-        val triggerAt = reminder.triggerTimeMillis ?: return
+        val rawTrigger = reminder.triggerTimeMillis ?: return
         if (reminder.isCompleted || reminder.isDeleted) {
             cancelReminder(context, reminder.id)
             return
+        }
+        val triggerAt = if (reminder.isAllDay) {
+            AlertPreferences.applyAllDayTime(context, rawTrigger)
+        } else {
+            rawTrigger
         }
         val now = System.currentTimeMillis()
         if (triggerAt <= now - 30_000L) {
@@ -408,11 +507,15 @@ object AlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val timeText = reminder.triggerTimeMillis?.let {
+            SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(it))
+        } ?: ""
+
         val subtitle = buildString {
             if (!reminder.placeName.isNullOrBlank()) append(reminder.placeName)
-            reminder.triggerTimeMillis?.let {
+            if (timeText.isNotEmpty()) {
                 if (isNotEmpty()) append(" • ")
-                append(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(it)))
+                append(timeText)
             }
             if (isEmpty()) append("Reminder alert")
         }
@@ -435,6 +538,21 @@ object AlarmScheduler {
             .setDeleteIntent(deleteIntent)
             .addAction(android.R.drawable.ic_media_pause, "Snooze 10m", snoozeIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissIntent)
+
+        if (strength == AlertStrength.STRONG && !isPulseRepost) {
+            val fullScreenIntent = PendingIntent.getActivity(
+                context,
+                (reminder.id * 10 + 5).toInt(),
+                Intent(context, FullScreenAlertActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(EXTRA_REMINDER_ID, reminder.id)
+                    putExtra("title", reminder.title.ifBlank { "Reminder" })
+                    putExtra("timeText", timeText)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.setFullScreenIntent(fullScreenIntent, true)
+        }
 
         if (dndActive || isPulseRepost) {
             builder.setSilent(true)
@@ -821,13 +939,48 @@ class FullScreenAlertActivity : ComponentActivity() {
         val reminderId = intent.getLongExtra(AlarmScheduler.EXTRA_REMINDER_ID, -1L)
         val title = intent.getStringExtra("title") ?: "Reminder"
         val timeText = intent.getStringExtra("timeText") ?: ""
+        val bgPreset = AlertPreferences.getAlertBackgroundPreset(this)
+        val bgImageUri = AlertPreferences.getAlertBackgroundImageUri(this)
 
         setContent {
+            val customBitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = bgImageUri) {
+                value = if (bgImageUri.isNullOrBlank()) null else {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            contentResolver.openInputStream(Uri.parse(bgImageUri))?.use { stream ->
+                                BitmapFactory.decodeStream(stream)
+                            }
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+            }
+
             MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF121212)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(bgPreset.startColor, bgPreset.endColor)
+                            )
+                        )
                 ) {
+                    customBitmap?.let { bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f))
+                        )
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -840,7 +993,7 @@ class FullScreenAlertActivity : ComponentActivity() {
                             Icon(
                                 imageVector = Icons.Default.NotificationsActive,
                                 contentDescription = null,
-                                tint = Color(0xFF4C8DFF),
+                                tint = Color.White,
                                 modifier = Modifier.size(64.dp)
                             )
                             Spacer(modifier = Modifier.height(24.dp))
@@ -856,7 +1009,7 @@ class FullScreenAlertActivity : ComponentActivity() {
                                 Text(
                                     text = timeText,
                                     fontSize = 18.sp,
-                                    color = Color(0xFFB0B0B0)
+                                    color = Color.White.copy(alpha = 0.85f)
                                 )
                             }
                         }
