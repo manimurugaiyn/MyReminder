@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -245,7 +246,7 @@ object NotificationRuleEngine {
         return rendered.ifBlank { fallback }.take(140)
     }
 
-    fun createReminder(
+    suspend fun createReminderSuspend(
         context: Context,
         rule: NotificationRule,
         packageName: String,
@@ -295,6 +296,103 @@ object NotificationRuleEngine {
             receivedAtMillis = now
         )
     }
+
+    fun createReminder(
+        context: Context,
+        rule: NotificationRule,
+        packageName: String,
+        appLabel: String,
+        title: String,
+        text: String,
+        now: Long = System.currentTimeMillis()
+    ) {
+        runBlocking(Dispatchers.IO) {
+            createReminderSuspend(
+                context = context,
+                rule = rule,
+                packageName = packageName,
+                appLabel = appLabel,
+                title = title,
+                text = text,
+                now = now
+            )
+        }
+    }
+
+    fun handle(context: Context, sbn: StatusBarNotification?) {
+        if (sbn == null) return
+        val pkg = sbn.packageName ?: return
+        if (pkg == context.packageName) return
+        if (sbn.isOngoing) return
+
+        val extras = sbn.notification?.extras ?: return
+        val title = extras.getCharSequence("android.title")?.toString().orEmpty()
+        val text = (extras.getCharSequence("android.bigText")
+            ?: extras.getCharSequence("android.text")
+            ?: extras.getCharSequence("android.subText"))?.toString().orEmpty()
+
+        if (title.isBlank() && text.isBlank()) return
+
+        val resolvedAppLabel = runCatching {
+            val ai = context.packageManager.getApplicationInfo(pkg, 0)
+            context.packageManager.getApplicationLabel(ai)?.toString()?.trim().orEmpty()
+        }.getOrDefault("")
+
+        val now = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
+
+        runBlocking(Dispatchers.IO) {
+            processNotificationSuspend(
+                context = context.applicationContext,
+                pkg = pkg,
+                title = title,
+                text = text,
+                resolvedAppLabel = resolvedAppLabel,
+                now = now
+            )
+        }
+    }
+
+    suspend fun processNotificationSuspend(
+        context: Context,
+        pkg: String,
+        title: String,
+        text: String,
+        resolvedAppLabel: String,
+        now: Long = System.currentTimeMillis()
+    ) {
+        val rules = NotificationRuleStore.load(context)
+        if (rules.isEmpty()) return
+
+        var changed = false
+        val updatedRules = rules.map { rule ->
+            if (!matches(rule, pkg, title, text)) {
+                rule
+            } else {
+                val dedupeWindowMs = rule.dedupeMinutes.coerceAtLeast(1) * 60_000L
+                if (rule.lastTriggeredMillis > 0L && (now - rule.lastTriggeredMillis) < dedupeWindowMs) {
+                    rule
+                } else {
+                    createReminderSuspend(
+                        context = context,
+                        rule = rule,
+                        packageName = pkg,
+                        appLabel = resolvedAppLabel.ifBlank { rule.appLabel },
+                        title = title,
+                        text = text,
+                        now = now
+                    )
+                    changed = true
+                    rule.copy(
+                        lastTriggeredMillis = now,
+                        triggerCount = rule.triggerCount + 1
+                    )
+                }
+            }
+        }
+        if (changed) {
+            NotificationRuleStore.save(context, updatedRules)
+        }
+    }
 }
 
 class IncomingNotificationListener : NotificationListenerService() {
@@ -322,38 +420,14 @@ class IncomingNotificationListener : NotificationListenerService() {
         val now = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
 
         serviceScope.launch {
-            val rules = NotificationRuleStore.load(applicationContext)
-            if (rules.isEmpty()) return@launch
-
-            var changed = false
-            val updatedRules = rules.map { rule ->
-                if (!NotificationRuleEngine.matches(rule, pkg, title, text)) {
-                    rule
-                } else {
-                    val dedupeWindowMs = rule.dedupeMinutes.coerceAtLeast(1) * 60_000L
-                    if (rule.lastTriggeredMillis > 0L && (now - rule.lastTriggeredMillis) < dedupeWindowMs) {
-                        rule
-                    } else {
-                        NotificationRuleEngine.createReminder(
-                            context = applicationContext,
-                            rule = rule,
-                            packageName = pkg,
-                            appLabel = resolvedAppLabel.ifBlank { rule.appLabel },
-                            title = title,
-                            text = text,
-                            now = now
-                        )
-                        changed = true
-                        rule.copy(
-                            lastTriggeredMillis = now,
-                            triggerCount = rule.triggerCount + 1
-                        )
-                    }
-                }
-            }
-            if (changed) {
-                NotificationRuleStore.save(applicationContext, updatedRules)
-            }
+            NotificationRuleEngine.processNotificationSuspend(
+                context = applicationContext,
+                pkg = pkg,
+                title = title,
+                text = text,
+                resolvedAppLabel = resolvedAppLabel,
+                now = now
+            )
         }
     }
 }
