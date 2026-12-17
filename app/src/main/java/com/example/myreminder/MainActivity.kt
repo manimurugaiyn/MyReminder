@@ -2207,11 +2207,31 @@ fun MyReminderRoot(
                 SimpleDateFormat("MMM d, yyyy h:mm a", Locale.getDefault()).format(Date(millis))
             }.getOrNull()
         }
+        // First 16 characters of this install's signing certificate (SHA-256). Compare with the build summary on GitHub.
+        val signingKeyPrefix = remember {
+            runCatching {
+                val pm = context.packageManager
+                val sigBytes: ByteArray? = if (Build.VERSION.SDK_INT >= 28) {
+                    pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                        .signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                        .signatures?.firstOrNull()?.toByteArray()
+                }
+                sigBytes?.let { bytes ->
+                    java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                        .joinToString("") { b -> "%02X".format(b) }
+                        .take(16)
+                }
+            }.getOrNull()
+        }
         // Version, build number and build time come from the build itself, so they update with every build.
         val aboutBody = listOfNotNull(
             "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
             "Built: ${BuildConfig.BUILD_TIME}",
             installedAt?.let { "Installed: $it" },
+            signingKeyPrefix?.let { "Signing key: $it" },
             "Package: ${BuildConfig.APPLICATION_ID}",
             "",
             "MyReminder is a personal reminder app with strong alerts, Galaxy Watch re-alerts, voice and screenshot import, notification rules, repeat rules, categories, a reminder log, backup and restore, and home screen widgets.",
