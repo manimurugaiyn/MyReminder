@@ -28,6 +28,15 @@ interface ReminderDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCategory(category: CategoryEntity): Long
 
+    @Update
+    suspend fun updateCategory(category: CategoryEntity)
+
+    @Query("DELETE FROM categories WHERE id = :id")
+    suspend fun deleteCategoryById(id: Long)
+
+    @Query("UPDATE reminders SET categoryId = :toCategoryId WHERE categoryId = :fromCategoryId")
+    suspend fun moveRemindersToCategory(fromCategoryId: Long, toCategoryId: Long)
+
     @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND isCompleted = 0 ORDER BY CASE WHEN triggerTimeMillis IS NULL THEN 1 ELSE 0 END, triggerTimeMillis ASC, createdAtMillis DESC")
     fun getActiveReminders(): Flow<List<ReminderEntity>>
 

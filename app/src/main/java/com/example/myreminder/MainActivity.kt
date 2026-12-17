@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.*
@@ -250,6 +251,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun MyReminderRoot(
     dao: ReminderDao,
@@ -420,7 +422,6 @@ fun MyReminderRoot(
     fun muteVoiceBeep() {
         val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
             ?: return
-        voiceMutedStreams.clear()
         listOf(
             android.media.AudioManager.STREAM_MUSIC,
             android.media.AudioManager.STREAM_NOTIFICATION,
@@ -448,59 +449,182 @@ fun MyReminderRoot(
         voiceMutedStreams.clear()
     }
 
-    val voiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        restoreVoiceBeep()
-        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
-        if (!spoken.isNullOrBlank()) {
-            val parsed = runCatching { ReminderImporter.parseVoiceInput(spoken) }.getOrNull()
-            val finalTitle = parsed?.title?.trim()?.takeIf { it.isNotEmpty() } ?: spoken
-            val finalTrigger = parsed?.triggerTimeMillis
-            val finalRepeat = parsed?.repeatRule ?: RepeatRule()
-            val configuredStrength = AlertPreferences.getDefaultAlertStrength(context)
+    // Restores the muted sound streams after a delay. A newer voice session cancels older timers.
+    val voiceRestoreToken = remember { intArrayOf(0) }
 
-            scope.launch {
-                val now = System.currentTimeMillis()
-                val entity = ReminderEntity(
-                    title = finalTitle,
-                    triggerTimeMillis = finalTrigger,
-                    repeatRuleJson = converters.repeatRuleToJson(finalRepeat),
-                    categoryId = selectedCategoryId ?: 1L,
-                    alertStrength = configuredStrength.name,
-                    createdAtMillis = now,
-                    lastModifiedMillis = now
-                )
-                try {
-                    val newId = withContext(Dispatchers.IO) { dao.insertReminder(entity) }
-                    if (newId <= 0L) error("The database did not return a reminder ID.")
-                    val saved = entity.copy(id = newId)
-                    if (saved.triggerTimeMillis != null) {
-                        AlarmScheduler.ensureChannels(context)
-                        AlarmScheduler.scheduleReminder(context, saved)
-                    }
-                    ReminderWidgetProvider.notifyAllWidgets(context)
-                    // Make the home list pick up the new reminder right away.
-                    homeRefreshKey++
-                    val msg = buildString {
-                        append("Saved: ${saved.title}")
-                        if (saved.triggerTimeMillis != null) {
-                            val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
-                            append(" (${fmt.format(Date(saved.triggerTimeMillis))})")
-                        }
-                        if (finalRepeat.enabled && finalRepeat.unit != RepeatUnit.NONE) {
-                            append(" • Repeats every ${finalRepeat.interval} ${finalRepeat.unit.pluralLabel}")
-                        }
-                    }
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Could not save reminder: ${e.localizedMessage ?: "database error"}", Toast.LENGTH_LONG).show()
+    fun scheduleVoiceRestore(delayMs: Long) {
+        voiceRestoreToken[0] = voiceRestoreToken[0] + 1
+        val token = voiceRestoreToken[0]
+        scope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            if (voiceRestoreToken[0] == token) restoreVoiceBeep()
+        }
+    }
+
+    fun saveSpokenReminder(spoken: String) {
+        val parsed = runCatching { ReminderImporter.parseVoiceInput(spoken) }.getOrNull()
+        val finalTitle = parsed?.title?.trim()?.takeIf { it.isNotEmpty() } ?: spoken
+        val finalTrigger = parsed?.triggerTimeMillis
+        val finalRepeat = parsed?.repeatRule ?: RepeatRule()
+        val configuredStrength = AlertPreferences.getDefaultAlertStrength(context)
+
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val entity = ReminderEntity(
+                title = finalTitle,
+                triggerTimeMillis = finalTrigger,
+                repeatRuleJson = converters.repeatRuleToJson(finalRepeat),
+                categoryId = selectedCategoryId ?: 1L,
+                alertStrength = configuredStrength.name,
+                createdAtMillis = now,
+                lastModifiedMillis = now
+            )
+            try {
+                val newId = withContext(Dispatchers.IO) { dao.insertReminder(entity) }
+                if (newId <= 0L) error("The database did not return a reminder ID.")
+                val saved = entity.copy(id = newId)
+                if (saved.triggerTimeMillis != null) {
+                    AlarmScheduler.ensureChannels(context)
+                    AlarmScheduler.scheduleReminder(context, saved)
                 }
+                ReminderWidgetProvider.notifyAllWidgets(context)
+                // Make the home list pick up the new reminder right away.
+                homeRefreshKey++
+                val msg = buildString {
+                    append("Saved: ${saved.title}")
+                    if (saved.triggerTimeMillis != null) {
+                        val fmt = SimpleDateFormat("EEE, MMM d, h:mm a", Locale.getDefault())
+                        append(" (${fmt.format(Date(saved.triggerTimeMillis))})")
+                    }
+                    if (finalRepeat.enabled && finalRepeat.unit != RepeatUnit.NONE) {
+                        append(" • Repeats every ${finalRepeat.interval} ${finalRepeat.unit.pluralLabel}")
+                    }
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Could not save reminder: ${e.localizedMessage ?: "database error"}", Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    fun startVoiceInput() {
+    // Fallback only: Google's full-screen speech window, used if in-app recognition is unavailable.
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        scheduleVoiceRestore(4_000L)
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (!spoken.isNullOrBlank()) saveSpokenReminder(spoken)
+    }
+
+    // In-app voice input shown as a bottom panel instead of Google's full-screen window.
+    var showVoiceSheet by remember { mutableStateOf(false) }
+    var voiceStatus by remember { mutableStateOf("Listening…") }
+    var voicePartialText by remember { mutableStateOf("") }
+    var voiceFailed by remember { mutableStateOf(false) }
+    val recognizerHolder = remember { arrayOfNulls<android.speech.SpeechRecognizer>(1) }
+
+    fun destroyRecognizer() {
+        val rec = recognizerHolder[0]
+        recognizerHolder[0] = null
+        try { rec?.cancel() } catch (_: Exception) { }
+        try { rec?.destroy() } catch (_: Exception) { }
+    }
+
+    fun closeVoiceSheet() {
+        destroyRecognizer()
+        showVoiceSheet = false
+        scheduleVoiceRestore(4_000L)
+    }
+
+    fun beginListening() {
+        destroyRecognizer()
+        voiceFailed = false
+        voicePartialText = ""
+        voiceStatus = "Listening…"
+        showVoiceSheet = true
+        voiceRestoreToken[0] = voiceRestoreToken[0] + 1
+        muteVoiceBeep()
+
+        val rec = android.speech.SpeechRecognizer.createSpeechRecognizer(context)
+        recognizerHolder[0] = rec
+        rec.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onReadyForSpeech(params: android.os.Bundle?) {
+                voiceStatus = "Listening… speak now"
+            }
+            override fun onBeginningOfSpeech() {
+                voiceStatus = "Listening…"
+            }
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {
+                voiceStatus = "Processing…"
+            }
+            override fun onError(error: Int) {
+                if (recognizerHolder[0] !== rec) return
+                voiceFailed = true
+                voiceStatus = when (error) {
+                    android.speech.SpeechRecognizer.ERROR_NO_MATCH,
+                    android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Try again."
+                    android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed."
+                    android.speech.SpeechRecognizer.ERROR_NETWORK,
+                    android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network problem. Check your connection."
+                    android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech service is busy. Try again."
+                    else -> "Voice input failed. Try again."
+                }
+            }
+            override fun onResults(results: android.os.Bundle?) {
+                if (recognizerHolder[0] !== rec) return
+                val spoken = results
+                    ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim()
+                closeVoiceSheet()
+                if (!spoken.isNullOrBlank()) {
+                    saveSpokenReminder(spoken)
+                } else {
+                    Toast.makeText(context, "Didn't catch that", Toast.LENGTH_SHORT).show()
+                }
+            }
+            override fun onPartialResults(partialResults: android.os.Bundle?) {
+                if (recognizerHolder[0] !== rec) return
+                val partial = partialResults
+                    ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim()
+                if (!partial.isNullOrBlank()) voicePartialText = partial
+            }
+            override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        }
+        try {
+            rec.startListening(intent)
+        } catch (_: Exception) {
+            voiceFailed = true
+            voiceStatus = "Could not start voice input."
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            destroyRecognizer()
+            restoreVoiceBeep()
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            beginListening()
+        } else {
+            Toast.makeText(context, "Microphone permission is needed for voice input", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun startGoogleVoiceInput() {
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -508,14 +632,22 @@ fun MyReminderRoot(
             }
             muteVoiceBeep()
             voiceLauncher.launch(intent)
-            // Safety net: never leave the sound streams muted if the result never comes back.
-            scope.launch {
-                kotlinx.coroutines.delay(45_000L)
-                restoreVoiceBeep()
-            }
+            scheduleVoiceRestore(45_000L)
         } catch (_: Exception) {
             restoreVoiceBeep()
             Toast.makeText(context, "Speech recognition not available on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun startVoiceInput() {
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
+            startGoogleVoiceInput()
+            return
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            beginListening()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -840,6 +972,25 @@ fun MyReminderRoot(
                     selectedCategoryId = catId
                     showCompleted = completed
                     showRecycle = recycle
+                },
+                onRenameCategory = { cat, newName ->
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            dao.updateCategory(cat.copy(name = newName.trim()))
+                        }
+                    }
+                },
+                onDeleteCategory = { cat ->
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            // Keep the reminders: move them to the default category first.
+                            dao.moveRemindersToCategory(cat.id, 1L)
+                            dao.deleteCategoryById(cat.id)
+                        }
+                        if (selectedCategoryId == cat.id) selectedCategoryId = null
+                        ReminderWidgetProvider.notifyAllWidgets(context)
+                        Toast.makeText(context, "Category deleted. Reminders moved to My reminders", Toast.LENGTH_SHORT).show()
+                    }
                 },
                 onAddCategory = { name ->
                     scope.launch {
@@ -1705,6 +1856,73 @@ fun MyReminderRoot(
                 }
             }
         )
+    }
+
+    if (showVoiceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { closeVoiceSheet() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = CardWhite,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = null,
+                    tint = if (voiceFailed) TextSecondary else AccentBlue,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = voiceStatus,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp
+                )
+                if (voicePartialText.isNotBlank() && !voiceFailed) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = voicePartialText,
+                        color = TextSecondary,
+                        fontSize = 15.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { closeVoiceSheet() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                    Button(
+                        onClick = {
+                            if (voiceFailed) {
+                                beginListening()
+                            } else {
+                                try {
+                                    recognizerHolder[0]?.stopListening()
+                                } catch (_: Exception) {
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (voiceFailed) "Try again" else "Done")
+                    }
+                }
+                Spacer(modifier = Modifier.height(28.dp))
+            }
+        }
     }
 
     if (showAboutDialog) {

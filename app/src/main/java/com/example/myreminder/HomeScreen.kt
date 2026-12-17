@@ -61,6 +61,8 @@ fun HomeScreen(
     focusQuickAddTrigger: Int = 0,
     onSelectCategory: (Long?, Boolean, Boolean) -> Unit,
     onAddCategory: (String) -> Unit,
+    onRenameCategory: (CategoryEntity, String) -> Unit = { _, _ -> },
+    onDeleteCategory: (CategoryEntity) -> Unit = {},
     onToggleComplete: (ReminderEntity) -> Unit,
     onOpenDetail: (ReminderEntity) -> Unit,
     onMoveToRecycle: (ReminderEntity) -> Unit,
@@ -86,6 +88,9 @@ fun HomeScreen(
     var quickCategoryId by remember { mutableStateOf(selectedCategoryId ?: 1L) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
+    var categoryToEdit by remember { mutableStateOf<CategoryEntity?>(null) }
+    var editCategoryName by remember { mutableStateOf("") }
+    var categoryToDelete by remember { mutableStateOf<CategoryEntity?>(null) }
     var reminderPendingDelete by remember { mutableStateOf<ReminderEntity?>(null) }
 
     val haptics = LocalHapticFeedback.current
@@ -654,7 +659,18 @@ fun HomeScreen(
                             quickCategoryId = cat.id
                             onSelectCategory(cat.id, false, false)
                             showCategorySheet = false
-                        }
+                        },
+                        onEdit = {
+                            editCategoryName = cat.name
+                            categoryToEdit = cat
+                            showCategorySheet = false
+                        },
+                        onDelete = if (cat.id != 1L) {
+                            {
+                                categoryToDelete = cat
+                                showCategorySheet = false
+                            }
+                        } else null
                     )
                 }
 
@@ -743,6 +759,66 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNewCategoryDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+    categoryToEdit?.let { cat ->
+        AlertDialog(
+            onDismissRequest = { categoryToEdit = null },
+            title = { Text("Rename category") },
+            text = {
+                OutlinedTextField(
+                    value = editCategoryName,
+                    onValueChange = { editCategoryName = it },
+                    placeholder = { Text("Category name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (editCategoryName.isNotBlank()) {
+                            onRenameCategory(cat, editCategoryName.trim())
+                            categoryToEdit = null
+                        }
+                    }
+                ) {
+                    Text("Save", color = AccentBlue, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { categoryToEdit = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    categoryToDelete?.let { cat ->
+        AlertDialog(
+            onDismissRequest = { categoryToDelete = null },
+            title = { Text("Delete category?") },
+            text = {
+                Text(
+                    "Delete \"${cat.name}\"? Its reminders will not be deleted; they will be moved to My reminders.",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (quickCategoryId == cat.id) quickCategoryId = 1L
+                        onDeleteCategory(cat)
+                        categoryToDelete = null
+                    }
+                ) {
+                    Text("Delete", color = PastTimeOrange, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { categoryToDelete = null }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }
@@ -900,7 +976,9 @@ private fun CategoryRow(
     name: String,
     isShared: Boolean,
     count: Int,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onEdit: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -956,6 +1034,26 @@ private fun CategoryRow(
             fontSize = 15.sp,
             color = TextSecondary
         )
+        if (onEdit != null) {
+            IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Edit,
+                    contentDescription = "Rename category",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (onDelete != null) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Delete category",
+                    tint = PastTimeOrange,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
     }
 }
 

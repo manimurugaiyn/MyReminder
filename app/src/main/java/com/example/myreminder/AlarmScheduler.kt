@@ -502,8 +502,13 @@ object AlarmScheduler {
         ).apply {
             description = "Repeats watch alert pulse every 8 seconds while active"
             setBypassDnd(false)
-            enableVibration(true)
-            this.vibrationPattern = vibPattern ?: longArrayOf(0, 350, 200, 350)
+            // "No Vibration" means the phone stays quiet; the repeated re-post is what alerts the watch.
+            if (vibPattern != null) {
+                enableVibration(true)
+                this.vibrationPattern = vibPattern
+            } else {
+                enableVibration(false)
+            }
             setSound(null, null)
         }
 
@@ -795,7 +800,8 @@ object AlarmScheduler {
 
     private fun triggerWatchPulseVibration(context: Context) {
         if (isDoNotDisturbActive(context)) return
-        val pattern = AlertPreferences.getVibrationPattern(context) ?: longArrayOf(0, 350, 200, 350)
+        // No Vibration selected: do not buzz the phone. The watch is alerted by the re-posted notification.
+        val pattern = AlertPreferences.getVibrationPattern(context) ?: return
         val vib = AlertPreferences.getVibrator(context) ?: return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
