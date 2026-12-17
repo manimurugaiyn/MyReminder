@@ -24,6 +24,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -83,6 +85,34 @@ data class ImportCandidate(
     val triggerTimeMillis: Long?,
     val repeatRule: RepeatRule
 )
+
+/** Title compared without case, extra spaces or surrounding whitespace. */
+private fun normalizedReminderTitle(title: String): String =
+    title.trim().replace(Regex("\\s+"), " ").lowercase(Locale.getDefault())
+
+/**
+ * Identity of a reminder's configuration (title, time to the minute, repeat rule). Used to stop
+ * screenshot import from creating a reminder that already exists.
+ */
+private fun importKey(converters: Converters, title: String, triggerMillis: Long?, repeatJson: String?): String {
+    val repeat = runCatching {
+        converters.repeatRuleToJson(converters.jsonToRepeatRule(repeatJson))
+    }.getOrDefault(repeatJson ?: "")
+    return normalizedReminderTitle(title) + "|" + (triggerMillis?.let { it / 60_000L }?.toString() ?: "none") + "|" + repeat
+}
+
+/** Full configuration of a reminder, ignoring completed/deleted/starred state and timestamps. Used by restore and cleanup. */
+private fun configKey(r: ReminderEntity): String =
+    listOf(
+        normalizedReminderTitle(r.title),
+        r.triggerTimeMillis?.toString() ?: "none",
+        r.isAllDay.toString(),
+        r.repeatRuleJson,
+        r.placeName ?: "",
+        r.categoryId.toString(),
+        r.alertStrength,
+        r.checklistJson
+    ).joinToString("|")
 
 fun alertStrengthFromString(value: String?): AlertStrength =
     runCatching { AlertStrength.valueOf(value ?: "") }.getOrDefault(AlertStrength.STRONG)
@@ -293,6 +323,8 @@ fun MyReminderRoot(
     var importedCandidates by remember { mutableStateOf<List<ImportCandidate>>(emptyList()) }
     var selectedImportIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var importDuplicateIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var showHelpDialog by remember { mutableStateOf(false) }
     var showEmptyRecycleConfirm by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
@@ -691,7 +723,18 @@ fun MyReminderRoot(
                     importedCandidates = found.map {
                         ImportCandidate(it.title, it.triggerTimeMillis, it.repeatRule)
                     }
-                    selectedImportIndices = found.indices.toSet()
+                    // Flag candidates that already exist (or repeat inside this import) so they are not added twice.
+                    val existingKeys = (activeReminders + completedReminders)
+                        .map { r -> importKey(converters, r.title, r.triggerTimeMillis, r.repeatRuleJson) }
+                        .toSet()
+                    val seenKeys = mutableSetOf<String>()
+                    val duplicateIdx = mutableSetOf<Int>()
+                    importedCandidates.forEachIndexed { i, c ->
+                        val key = importKey(converters, c.title, c.triggerTimeMillis, converters.repeatRuleToJson(c.repeatRule))
+                        if (key in existingKeys || !seenKeys.add(key)) duplicateIdx.add(i)
+                    }
+                    importDuplicateIndices = duplicateIdx
+                    selectedImportIndices = found.indices.toSet() - duplicateIdx
                     showImportDialog = true
                 }
             }
@@ -776,8 +819,14 @@ fun MyReminderRoot(
                     val prefsObj = root.optJSONObject("preferences") ?: root.optJSONObject("settings")
                     val now = System.currentTimeMillis()
                     var restoredCount = 0
+                    var skippedCount = 0
                     var restoredRulesCount = 0
+                    var skippedRulesCount = 0
                     var restoredPrefs = false
+                    // Everything already in the app (including completed and recycled) counts as existing.
+                    val knownReminderKeys = (activeReminders + completedReminders + deletedReminders)
+                        .map { configKey(it) }
+                        .toMutableSet()
 
                     withContext(Dispatchers.IO) {
                         if (prefsObj != null) {
@@ -807,6 +856,10 @@ fun MyReminderRoot(
                                 createdAtMillis = now,
                                 lastModifiedMillis = now
                             )
+                            if (!knownReminderKeys.add(configKey(entity))) {
+                                skippedCount++
+                                continue
+                            }
                             val newId = dao.insertReminder(entity)
                             val saved = entity.copy(id = newId)
                             if (!saved.isCompleted && !saved.isDeleted && saved.triggerTimeMillis != null && saved.triggerTimeMillis > now) {
@@ -818,16 +871,29 @@ fun MyReminderRoot(
                         if (rulesArr.length() > 0) {
                             val existingRules = NotificationRuleStore.load(context)
                             val existingById = existingRules.associateBy { it.id }.toMutableMap()
+                            // A rule's content without its id; identical rules are never added twice.
+                            fun ruleContentKey(rule: NotificationRule): String =
+                                notificationRuleToJson(rule.copy(id = "")).toString()
+                            val knownRuleContent = existingById.values.map { ruleContentKey(it) }.toMutableSet()
                             for (i in 0 until rulesArr.length()) {
                                 val ruleObj = rulesArr.optJSONObject(i) ?: continue
                                 val parsedRule = notificationRuleFromJson(ruleObj)
-                                val targetRule = if (existingById.containsKey(parsedRule.id)) {
-                                    parsedRule.copy(id = UUID.randomUUID().toString())
+                                val contentKey = ruleContentKey(parsedRule)
+                                if (existingById.containsKey(parsedRule.id)) {
+                                    // Same rule id already here: update it in place instead of adding a copy.
+                                    if (ruleContentKey(existingById.getValue(parsedRule.id)) == contentKey) {
+                                        skippedRulesCount++
+                                    } else {
+                                        existingById[parsedRule.id] = parsedRule
+                                        knownRuleContent.add(contentKey)
+                                        restoredRulesCount++
+                                    }
+                                } else if (!knownRuleContent.add(contentKey)) {
+                                    skippedRulesCount++
                                 } else {
-                                    parsedRule
+                                    existingById[parsedRule.id] = parsedRule
+                                    restoredRulesCount++
                                 }
-                                existingById[targetRule.id] = targetRule
-                                restoredRulesCount++
                             }
                             NotificationRuleStore.save(context, existingById.values.toList())
                         }
@@ -841,7 +907,10 @@ fun MyReminderRoot(
                     parts.add("$restoredCount reminders")
                     if (restoredRulesCount > 0) parts.add("$restoredRulesCount rules")
                     if (restoredPrefs) parts.add("settings")
-                    Toast.makeText(context, "Restored ${parts.joinToString(", ")}", Toast.LENGTH_LONG).show()
+                    val skippedText = if (skippedCount + skippedRulesCount > 0) {
+                        " (${skippedCount + skippedRulesCount} already existed, skipped)"
+                    } else ""
+                    Toast.makeText(context, "Restored ${parts.joinToString(", ")}$skippedText", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     Toast.makeText(context, "Backup restore failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
@@ -1117,6 +1186,9 @@ fun MyReminderRoot(
                     syncSettingsUiFromPrefs()
                     showSettingsDialog = true
                 },
+                onHelpClick = {
+                    showHelpDialog = true
+                },
                 onAboutClick = {
                     showAboutDialog = true
                 }
@@ -1331,6 +1403,9 @@ fun MyReminderRoot(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.title, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                if (idx in importDuplicateIndices) {
+                                    Text("Already exists - not selected", fontSize = 12.sp, color = PastTimeOrange)
+                                }
                                 item.triggerTimeMillis?.let { millis ->
                                     val fmt = SimpleDateFormat("EEE, MMM d, yyyy, h:mm a", Locale.getDefault())
                                     Text(fmt.format(Date(millis)), fontSize = 12.sp, color = AccentBlue)
@@ -1355,8 +1430,17 @@ fun MyReminderRoot(
                         scope.launch {
                             val now = System.currentTimeMillis()
                             var added = 0
+                            var skippedDuplicates = 0
+                            val knownKeys = (activeReminders + completedReminders)
+                                .map { r -> importKey(converters, r.title, r.triggerTimeMillis, r.repeatRuleJson) }
+                                .toMutableSet()
                             withContext(Dispatchers.IO) {
                                 chosen.forEach { item ->
+                                    val itemKey = importKey(converters, item.title, item.triggerTimeMillis, converters.repeatRuleToJson(item.repeatRule))
+                                    if (!knownKeys.add(itemKey)) {
+                                        skippedDuplicates++
+                                        return@forEach
+                                    }
                                     val entity = ReminderEntity(
                                         title = item.title,
                                         triggerTimeMillis = item.triggerTimeMillis,
@@ -1375,7 +1459,12 @@ fun MyReminderRoot(
                                 }
                             }
                             ReminderWidgetProvider.notifyAllWidgets(context)
-                            Toast.makeText(context, "Imported $added reminders", Toast.LENGTH_SHORT).show()
+                            val importMsg = if (skippedDuplicates > 0) {
+                                "Imported $added reminders ($skippedDuplicates duplicates skipped)"
+                            } else {
+                                "Imported $added reminders"
+                            }
+                            Toast.makeText(context, importMsg, Toast.LENGTH_SHORT).show()
                         }
                     }
                 ) {
@@ -1851,6 +1940,51 @@ fun MyReminderRoot(
                     item {
                         HorizontalDivider(color = DividerGray)
                         Spacer(modifier = Modifier.height(8.dp))
+                        Text("Duplicates", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Finds reminders with exactly the same title, time, repeat and settings and moves the extra copies to Recycle. One copy is always kept.",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val removed = withContext(Dispatchers.IO) {
+                                        val seen = mutableSetOf<String>()
+                                        var count = 0
+                                        val stamp = System.currentTimeMillis()
+                                        (activeReminders + completedReminders)
+                                            .sortedWith(compareBy({ it.isCompleted }, { it.id }))
+                                            .forEach { r ->
+                                                if (!seen.add(configKey(r))) {
+                                                    AlarmScheduler.cancelReminder(context, r.id)
+                                                    dao.updateReminder(
+                                                        r.copy(isDeleted = true, deletedAtMillis = stamp, lastModifiedMillis = stamp)
+                                                    )
+                                                    count++
+                                                }
+                                            }
+                                        count
+                                    }
+                                    ReminderWidgetProvider.notifyAllWidgets(context)
+                                    Toast.makeText(
+                                        context,
+                                        if (removed == 0) "No duplicate reminders found" else "Moved $removed duplicate reminders to Recycle",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Remove duplicate reminders", color = AccentBlue)
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = DividerGray)
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text("Reminder Log (auto-delete)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
                         Spacer(modifier = Modifier.height(6.dp))
                         val logDayPresets = listOf(7, 14, 30, 90, 0)
@@ -2022,12 +2156,67 @@ fun MyReminderRoot(
         }
     }
 
+    if (showHelpDialog) {
+        val helpSections = listOf(
+            "Add reminders" to "Type in the bar at the bottom and add it. The icons next to the bar let you set a date and time, add a place, attach a photo, add a checklist, or use the microphone. For voice, say what you need and when, for example: Check jobs every 10 minutes. A panel slides up while it listens and saves the reminder when you stop talking.",
+            "Your list" to "Tap a reminder to open it. Tap its circle to complete it. Swipe left to move it to Recycle, or press and hold for a delete prompt. How far you must swipe is set in Settings & sound under Swipe left to delete. Use the search icon to find reminders by title.",
+            "Sort and group" to "The sort icon at the top sets the order and how the list is grouped. Group by Day, Week, Month or Year puts a heading above each period, and reminders with no date or time are collected under No date or time at the end. Choose No grouping for the plain Past and Upcoming view. Grouping applies when sorted by Next reminder time.",
+            "Categories" to "Tap the list icon or title at the top left. Add a category, rename it with the pencil icon, or delete it with the bin icon. Deleting a category keeps its reminders and moves them to My reminders, which cannot be deleted. Completed and Recycle are also opened from here.",
+            "Alerts" to "Each reminder uses Light, Medium or Strong. Strong plays your ringtone, vibrates, and shows a full-screen alert with Snooze and Dismiss. Choose the ringtone and vibration in Settings & sound. With Silent and No Vibration the phone stays quiet, and Do Not Disturb is respected.",
+            "Galaxy Watch" to "Turn on Remind on Watch in Settings & sound to keep re-alerting your watch. You set the seconds between alerts (3 to 300) and how long it continues, from 1 minute to until dismissed. Your phone notifications must be mirrored to the watch in the Galaxy Wearable app.",
+            "Notification rules" to "Rules turn notifications from other apps into reminders automatically. Open Notification rules from the menu, add a rule, and choose the app and the words to match. Android must allow MyReminder to read notifications: Settings, Notifications, Device and app notifications. For an app installed outside the Play Store, first open App info, then the menu, then Allow restricted settings.",
+            "Import from screenshots" to "From the menu choose Import from screenshots and pick one or more images. Detected reminders are listed for you to confirm. A reminder that already exists with the same title, time and repeat is marked Already exists and left unselected, and is never added twice.",
+            "Reminder log" to "In Settings & sound, View reminder log shows when each reminder triggered and what happened: Completed, Dismissed manually, Snoozed, or No action taken. Choose 7, 14, 30 or 90 days, or Never, to have old entries deleted automatically. Clear log removes them now.",
+            "Backup and restore" to "Export backup saves reminders, notification rules and settings to a JSON file. Restore backup reads it back. Restoring the same file again will not create duplicates: anything that already exists is skipped. If earlier restores left duplicates, use Remove duplicate reminders in Settings & sound.",
+            "Completed and Recycle" to "Completed reminders stay in Completed. Deleted reminders stay in Recycle and can be restored. Recycle is emptied automatically after the number of days you choose in Settings & sound, or use Empty recycle in the menu.",
+            "Widgets" to "Add the MyReminder widget from your home screen's widget picker. It lists upcoming reminders and has buttons to add one and to start voice input. Choose the widget colours in Settings & sound.",
+            "If alerts do not appear" to "Set MyReminder battery usage to Unrestricted, allow notifications and alarms for the app, and check that your phone is not in Do Not Disturb. Reinstalling the app resets notification access and deletes saved rules unless you restore a backup."
+        )
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            containerColor = CardWhite,
+            title = { Text("Help", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    helpSections.forEach { (heading, body) ->
+                        Column {
+                            Text(heading, color = AccentBlue, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(body, color = TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHelpDialog = false }) {
+                    Text("Close", color = AccentBlue, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     if (showAboutDialog) {
-        val aboutBody = listOf(
-            "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        val installedAt = remember {
+            runCatching {
+                val millis = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+                SimpleDateFormat("MMM d, yyyy h:mm a", Locale.getDefault()).format(Date(millis))
+            }.getOrNull()
+        }
+        // Version, build number and build time come from the build itself, so they update with every build.
+        val aboutBody = listOfNotNull(
+            "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+            "Built: ${BuildConfig.BUILD_TIME}",
+            installedAt?.let { "Installed: $it" },
             "Package: ${BuildConfig.APPLICATION_ID}",
             "",
-            "Includes Voice & Screenshot OCR Import, Custom Repeat Rules, Galaxy Watch 9 Alerts, Do Not Disturb Respect, Recycle Bin, JSON Backup/Restore, System Dark/Light Mode, and Home Screen Widgets."
+            "MyReminder is a personal reminder app with strong alerts, Galaxy Watch re-alerts, voice and screenshot import, notification rules, repeat rules, categories, a reminder log, backup and restore, and home screen widgets.",
+            "",
+            "Open Help from the menu for instructions and feature details."
         ).joinToString(Character.toString(10.toChar()))
 
         AlertDialog(

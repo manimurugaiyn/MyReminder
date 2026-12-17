@@ -46,6 +46,106 @@ enum class ReminderSortMode(val label: String) {
     CREATED_TIME("Created time")
 }
 
+enum class ReminderGroupMode(val label: String) {
+    NONE("No grouping"),
+    DAY("Group by day"),
+    WEEK("Group by week"),
+    MONTH("Group by month"),
+    YEAR("Group by year")
+}
+
+private data class ReminderGroup(val label: String, val items: List<ReminderEntity>)
+
+private fun startOfDay(millis: Long): java.util.Calendar =
+    java.util.Calendar.getInstance().apply {
+        timeInMillis = millis
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+
+/** First instant of the day, week, month or year that contains [millis]. */
+private fun periodStart(mode: ReminderGroupMode, millis: Long): Long {
+    val cal = startOfDay(millis)
+    when (mode) {
+        ReminderGroupMode.WEEK -> {
+            val first = cal.firstDayOfWeek
+            while (cal.get(java.util.Calendar.DAY_OF_WEEK) != first) {
+                cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+            }
+        }
+        ReminderGroupMode.MONTH -> cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
+        ReminderGroupMode.YEAR -> {
+            cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
+            cal.set(java.util.Calendar.MONTH, java.util.Calendar.JANUARY)
+        }
+        else -> Unit
+    }
+    return cal.timeInMillis
+}
+
+private fun periodLabel(mode: ReminderGroupMode, start: Long, nowMillis: Long): String {
+    val locale = java.util.Locale.getDefault()
+    val nowCal = startOfDay(nowMillis)
+    val startCal = java.util.Calendar.getInstance().apply { timeInMillis = start }
+    val sameYear = startCal.get(java.util.Calendar.YEAR) == nowCal.get(java.util.Calendar.YEAR)
+    val dayMillis = 86_400_000L
+    return when (mode) {
+        ReminderGroupMode.DAY -> {
+            val diffDays = Math.round((start - startOfDay(nowMillis).timeInMillis) / dayMillis.toDouble()).toInt()
+            when (diffDays) {
+                0 -> "Today"
+                1 -> "Tomorrow"
+                -1 -> "Yesterday"
+                else -> java.text.SimpleDateFormat(if (sameYear) "EEEE, MMM d" else "EEEE, MMM d, yyyy", locale).format(java.util.Date(start))
+            }
+        }
+        ReminderGroupMode.WEEK -> {
+            val thisWeek = periodStart(ReminderGroupMode.WEEK, nowMillis)
+            val diffWeeks = Math.round((start - thisWeek) / (7 * dayMillis).toDouble()).toInt()
+            when (diffWeeks) {
+                0 -> "This week"
+                1 -> "Next week"
+                -1 -> "Last week"
+                else -> {
+                    val end = java.util.Calendar.getInstance().apply {
+                        timeInMillis = start
+                        add(java.util.Calendar.DAY_OF_YEAR, 6)
+                    }.timeInMillis
+                    val fmt = java.text.SimpleDateFormat(if (sameYear) "MMM d" else "MMM d, yyyy", locale)
+                    "${fmt.format(java.util.Date(start))} - ${fmt.format(java.util.Date(end))}"
+                }
+            }
+        }
+        ReminderGroupMode.MONTH ->
+            java.text.SimpleDateFormat("MMMM yyyy", locale).format(java.util.Date(start))
+        ReminderGroupMode.YEAR ->
+            java.text.SimpleDateFormat("yyyy", locale).format(java.util.Date(start))
+        ReminderGroupMode.NONE -> ""
+    }
+}
+
+/** Splits reminders (already sorted by time) into period groups; reminders without a date go last. */
+private fun groupReminders(
+    reminders: List<ReminderEntity>,
+    mode: ReminderGroupMode,
+    nowMillis: Long
+): List<ReminderGroup> {
+    val dated = LinkedHashMap<Long, MutableList<ReminderEntity>>()
+    val undated = mutableListOf<ReminderEntity>()
+    reminders.forEach { r ->
+        val t = r.triggerTimeMillis
+        if (t == null) undated.add(r) else dated.getOrPut(periodStart(mode, t)) { mutableListOf() }.add(r)
+    }
+    val groups = dated.entries
+        .sortedBy { it.key }
+        .map { ReminderGroup(periodLabel(mode, it.key, nowMillis), it.value) }
+        .toMutableList()
+    if (undated.isNotEmpty()) groups.add(ReminderGroup("No date or time", undated))
+    return groups
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
@@ -77,6 +177,7 @@ fun HomeScreen(
     onExportBackupClick: () -> Unit = {},
     onRestoreBackupClick: () -> Unit = {},
     onSoundVibrationSettingsClick: () -> Unit = {},
+    onHelpClick: () -> Unit = {},
     onAboutClick: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -86,6 +187,13 @@ fun HomeScreen(
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(ReminderSortMode.NEXT_REMINDER) }
+    val groupPrefsContext = androidx.compose.ui.platform.LocalContext.current
+    var groupMode by remember {
+        mutableStateOf(
+            runCatching { ReminderGroupMode.valueOf(AlertPreferences.getGroupModeName(groupPrefsContext)) }
+                .getOrDefault(ReminderGroupMode.DAY)
+        )
+    }
     var quickCategoryId by remember { mutableStateOf(selectedCategoryId ?: 1L) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
@@ -166,6 +274,12 @@ fun HomeScreen(
         else displayedReminders.filter { it.isCompleted || it.triggerTimeMillis == null || it.triggerTimeMillis >= now }
     }
 
+    val groupingActive = groupMode != ReminderGroupMode.NONE &&
+        sortMode == ReminderSortMode.NEXT_REMINDER && !showCompleted && !showRecycle
+    val reminderGroups = remember(displayedReminders, groupMode, groupingActive, now / 60_000L) {
+        if (groupingActive) groupReminders(displayedReminders, groupMode, now) else emptyList()
+    }
+
     Scaffold(
         containerColor = BgGray,
         topBar = {
@@ -241,6 +355,41 @@ fun HomeScreen(
                                             },
                                             onClick = {
                                                 sortMode = mode
+                                                showSortMenu = false
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider(color = DividerGray)
+                                    Text(
+                                        text = "Group by",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                    )
+                                    ReminderGroupMode.entries.forEach { mode ->
+                                        val isSelected = groupMode == mode
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = mode.label,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (isSelected) AccentBlue else TextPrimary
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = AccentBlue,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                groupMode = mode
+                                                AlertPreferences.setGroupModeName(groupPrefsContext, mode.name)
                                                 showSortMenu = false
                                             }
                                         )
@@ -345,6 +494,16 @@ fun HomeScreen(
                                     )
                                 }
                                 HorizontalDivider(color = DividerGray)
+                                DropdownMenuItem(
+                                    text = { Text("Help") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Info, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onHelpClick()
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("About (v${BuildConfig.VERSION_NAME})") },
                                     leadingIcon = {
@@ -505,6 +664,56 @@ fun HomeScreen(
                         ) {
                             Text(
                                 text = "Recycle is empty. Swipe left or press & hold a reminder to move it here.",
+                                color = TextSecondary,
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+                }
+            } else if (groupingActive) {
+                reminderGroups.forEach { group ->
+                    item(key = "group_header_${group.label}") {
+                        Text(
+                            text = group.label,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(group.items, key = { "grouped_${it.id}_${it.lastModifiedMillis}" }) { reminder ->
+                        val itemIsPast = !reminder.isCompleted &&
+                            reminder.triggerTimeMillis != null &&
+                            reminder.triggerTimeMillis < now
+                        SwipeableReminderCard(
+                            swipeDeleteFraction = swipeDeleteFraction,
+                            reminder = reminder,
+                            isPast = itemIsPast,
+                            converters = converters,
+                            onToggleComplete = { onToggleComplete(reminder) },
+                            onClick = { onOpenDetail(reminder) },
+                            onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                reminderPendingDelete = reminder
+                            },
+                            onSwipeLeftToDelete = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onMoveToRecycle(reminder)
+                            }
+                        )
+                    }
+                }
+
+                if (reminderGroups.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 80.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No reminders here yet. Type below or tap an icon to add one.",
                                 color = TextSecondary,
                                 fontSize = 15.sp
                             )

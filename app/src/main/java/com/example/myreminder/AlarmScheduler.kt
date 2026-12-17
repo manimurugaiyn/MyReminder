@@ -87,6 +87,7 @@ object AlertPreferences {
     private const val KEY_WATCH_PULSE_INTERVAL_SEC = "watch_pulse_interval_sec"
     private const val KEY_WATCH_PULSE_DURATION_SEC = "watch_pulse_duration_sec"
     private const val KEY_SWIPE_DELETE_PERCENT = "swipe_delete_percent"
+    private const val KEY_GROUP_MODE = "reminder_group_mode"
 
     val VIBRATION_LABELS = listOf(
         "Standard Pulse",
@@ -188,6 +189,14 @@ object AlertPreferences {
 
     fun setSwipeDeletePercent(context: Context, percent: Int) {
         prefs(context).edit().putInt(KEY_SWIPE_DELETE_PERCENT, percent.coerceIn(20, 90)).apply()
+    }
+
+    /** How the home list is grouped: NONE, DAY, WEEK, MONTH or YEAR (stored by name). */
+    fun getGroupModeName(context: Context): String =
+        prefs(context).getString(KEY_GROUP_MODE, "DAY") ?: "DAY"
+
+    fun setGroupModeName(context: Context, name: String) {
+        prefs(context).edit().putString(KEY_GROUP_MODE, name).apply()
     }
 
     fun getLogRetentionDays(context: Context): Int =
