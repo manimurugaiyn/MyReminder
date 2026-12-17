@@ -88,6 +88,8 @@ object AlertPreferences {
     private const val KEY_WATCH_PULSE_DURATION_SEC = "watch_pulse_duration_sec"
     private const val KEY_SWIPE_DELETE_PERCENT = "swipe_delete_percent"
     private const val KEY_GROUP_MODE = "reminder_group_mode"
+    private const val KEY_SNOOZE_MINUTES = "snooze_minutes"
+    private const val KEY_ESCALATION_MINUTES = "escalation_minutes"
 
     val VIBRATION_LABELS = listOf(
         "Standard Pulse",
@@ -189,6 +191,22 @@ object AlertPreferences {
 
     fun setSwipeDeletePercent(context: Context, percent: Int) {
         prefs(context).edit().putInt(KEY_SWIPE_DELETE_PERCENT, percent.coerceIn(20, 90)).apply()
+    }
+
+    /** Minutes used by the Snooze button on alerts (5-240, default 10). */
+    fun getSnoozeMinutes(context: Context): Int =
+        prefs(context).getInt(KEY_SNOOZE_MINUTES, 10).coerceIn(5, 240)
+
+    fun setSnoozeMinutes(context: Context, minutes: Int) {
+        prefs(context).edit().putInt(KEY_SNOOZE_MINUTES, minutes.coerceIn(5, 240)).apply()
+    }
+
+    /** Minutes of no response before an alert is repeated as a Strong alert. 0 = off. */
+    fun getEscalationMinutes(context: Context): Int =
+        prefs(context).getInt(KEY_ESCALATION_MINUTES, 0).coerceIn(0, 120)
+
+    fun setEscalationMinutes(context: Context, minutes: Int) {
+        prefs(context).edit().putInt(KEY_ESCALATION_MINUTES, minutes.coerceIn(0, 120)).apply()
     }
 
     /** How the home list is grouped: NONE, DAY, WEEK, MONTH or YEAR (stored by name). */
@@ -316,6 +334,8 @@ object AlertPreferences {
             put(KEY_WATCH_PULSE_INTERVAL_SEC, getWatchPulseIntervalSec(context))
             put(KEY_WATCH_PULSE_DURATION_SEC, getWatchPulseDurationSec(context))
             put(KEY_SWIPE_DELETE_PERCENT, getSwipeDeletePercent(context))
+            put(KEY_SNOOZE_MINUTES, getSnoozeMinutes(context))
+            put(KEY_ESCALATION_MINUTES, getEscalationMinutes(context))
         }
     }
 
@@ -376,6 +396,12 @@ object AlertPreferences {
         }
         if (obj.has(KEY_WATCH_PULSE_DURATION_SEC)) {
             editor.putInt(KEY_WATCH_PULSE_DURATION_SEC, obj.optInt(KEY_WATCH_PULSE_DURATION_SEC, 60).coerceIn(0, 3600))
+        }
+        if (obj.has(KEY_SNOOZE_MINUTES)) {
+            editor.putInt(KEY_SNOOZE_MINUTES, obj.optInt(KEY_SNOOZE_MINUTES, 10).coerceIn(5, 240))
+        }
+        if (obj.has(KEY_ESCALATION_MINUTES)) {
+            editor.putInt(KEY_ESCALATION_MINUTES, obj.optInt(KEY_ESCALATION_MINUTES, 0).coerceIn(0, 120))
         }
         if (obj.has(KEY_SWIPE_DELETE_PERCENT)) {
             editor.putInt(KEY_SWIPE_DELETE_PERCENT, obj.optInt(KEY_SWIPE_DELETE_PERCENT, 60).coerceIn(20, 90))
@@ -460,6 +486,11 @@ object AlarmScheduler {
     const val ACTION_SNOOZE = "com.example.myreminder.ACTION_SNOOZE"
     const val ACTION_DISMISS = "com.example.myreminder.ACTION_DISMISS"
     const val ACTION_WATCH_PULSE = "com.example.myreminder.ACTION_WATCH_PULSE"
+    const val ACTION_COMPLETE = "com.example.myreminder.ACTION_COMPLETE"
+    const val ACTION_ESCALATE = "com.example.myreminder.ACTION_ESCALATE"
+    const val EXTRA_ESCALATION_COUNT = "extra_escalation_count"
+    const val EXTRA_DISMISS_SOURCE = "extra_dismiss_source"
+    private const val MAX_ESCALATIONS = 3
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
 
     // Limit for the phone's own sound/vibration. The watch re-alert interval and duration are user settings.
@@ -642,11 +673,13 @@ object AlarmScheduler {
         }
     }
 
-    fun snoozeReminder(context: Context, reminderId: Long, minutes: Int = 10) {
+    /** Snoozes for [minutes], or for the user's configured snooze time when [minutes] is 0 or less. */
+    fun snoozeReminder(context: Context, reminderId: Long, minutes: Int = 0) {
+        val snoozeMinutes = if (minutes > 0) minutes else AlertPreferences.getSnoozeMinutes(context)
         ReminderLog.markResolved(context, reminderId, ReminderLog.SNOOZED)
         stopAlertEffects(context, reminderId)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val triggerAt = System.currentTimeMillis() + minutes * 60_000L
+        val triggerAt = System.currentTimeMillis() + snoozeMinutes * 60_000L
         val pending = buildTriggerPendingIntent(context, reminderId, ACTION_FIRE_REMINDER)
         try {
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
@@ -660,6 +693,95 @@ object AlarmScheduler {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         alarmManager.cancel(buildTriggerPendingIntent(context, reminderId, ACTION_FIRE_REMINDER))
         alarmManager.cancel(buildTriggerPendingIntent(context, reminderId, ACTION_WATCH_PULSE))
+        cancelEscalation(context, reminderId)
+    }
+
+    /**
+     * Called when one of our reminder notifications is removed by the user, by "Clear all", or by another
+     * app such as the watch bridge. Stops the sound, vibration, watch repeats and escalation, and logs why.
+     */
+    fun handleAlertRemoved(context: Context, reminderId: Long, reason: Int) {
+        if (!ReminderLog.hasPending(context, reminderId)) return
+        val note = when (reason) {
+            2 -> "Swiped away on the phone"
+            3 -> "Cleared with Clear all"
+            10 -> "Removed by another app (for example the watch) - reason 10"
+            11 -> "Removed by another app (Clear all, for example the watch) - reason 11"
+            else -> "Removed from the notification shade - reason $reason"
+        }
+        ReminderLog.markResolved(context, reminderId, ReminderLog.DISMISSED, note)
+        stopAlertEffects(context, reminderId)
+    }
+
+    /** Schedules a stronger repeat of an alert that nobody has answered. [alreadyEscalated] counts earlier repeats. */
+    fun scheduleEscalation(context: Context, reminderId: Long, alreadyEscalated: Int) {
+        val minutes = AlertPreferences.getEscalationMinutes(context)
+        if (minutes <= 0 || alreadyEscalated >= MAX_ESCALATIONS) return
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = ACTION_ESCALATE
+            putExtra(EXTRA_REMINDER_ID, reminderId)
+            putExtra(EXTRA_ESCALATION_COUNT, alreadyEscalated)
+        }
+        val pending = PendingIntent.getBroadcast(
+            context,
+            ((reminderId * 31L) + ACTION_ESCALATE.hashCode()).toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val triggerAt = System.currentTimeMillis() + minutes * 60_000L
+        try {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        } catch (_: Exception) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        }
+    }
+
+    fun cancelEscalation(context: Context, reminderId: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.cancel(buildTriggerPendingIntent(context, reminderId, ACTION_ESCALATE))
+    }
+
+    /** Re-posts the alert as a Strong alert (sound, vibration, full screen) because nobody responded. */
+    fun escalateReminder(context: Context, reminder: ReminderEntity, escalationNumber: Int) {
+        val strong = reminder.copy(
+            title = "Still pending: ${reminder.title.ifBlank { "Reminder" }}",
+            alertStrength = AlertStrength.STRONG.name
+        )
+        postReminderNotification(context, strong, isPulseRepost = false)
+        scheduleEscalation(context, reminder.id, escalationNumber)
+    }
+
+    /**
+     * Completes a reminder from the alert's Complete button. A repeating reminder has already been moved to
+     * its next time when it fired, so only this alert is closed; a one-time reminder is marked completed.
+     */
+    suspend fun completeReminderFromAlert(context: Context, reminderId: Long) {
+        ReminderLog.markResolved(context, reminderId, ReminderLog.COMPLETED)
+        try {
+            val dao = ReminderDatabase.getInstance(context).reminderDao()
+            val reminder = dao.getReminderById(reminderId)
+            val now = System.currentTimeMillis()
+            if (reminder != null && !reminder.isDeleted && !reminder.isCompleted) {
+                val rule = Converters().jsonToRepeatRule(reminder.repeatRuleJson)
+                val trigger = reminder.triggerTimeMillis
+                val nextOccurrenceScheduled =
+                    rule.enabled && rule.unit != RepeatUnit.NONE && trigger != null && trigger > now
+                if (!nextOccurrenceScheduled) {
+                    dao.updateReminder(
+                        reminder.copy(isCompleted = true, completedAtMillis = now, lastModifiedMillis = now)
+                    )
+                    cancelReminder(context, reminderId)
+                } else {
+                    stopAlertEffects(context, reminderId)
+                }
+            } else {
+                stopAlertEffects(context, reminderId)
+            }
+        } catch (_: Exception) {
+            stopAlertEffects(context, reminderId)
+        }
+        ReminderWidgetProvider.notifyAllWidgets(context)
     }
 
     private fun buildTriggerPendingIntent(context: Context, reminderId: Long, action: String): PendingIntent {
@@ -723,6 +845,17 @@ object AlarmScheduler {
             Intent(context, AlarmReceiver::class.java).apply {
                 action = ACTION_DISMISS
                 putExtra(EXTRA_REMINDER_ID, reminder.id)
+                putExtra(EXTRA_DISMISS_SOURCE, "button")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val completeIntent = PendingIntent.getBroadcast(
+            context,
+            (reminder.id * 10 + 6).toInt(),
+            Intent(context, AlarmReceiver::class.java).apply {
+                action = ACTION_COMPLETE
+                putExtra(EXTRA_REMINDER_ID, reminder.id)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -733,6 +866,7 @@ object AlarmScheduler {
             Intent(context, AlarmReceiver::class.java).apply {
                 action = ACTION_DISMISS
                 putExtra(EXTRA_REMINDER_ID, reminder.id)
+                putExtra(EXTRA_DISMISS_SOURCE, "swipe")
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -766,7 +900,8 @@ object AlarmScheduler {
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .setDeleteIntent(deleteIntent)
-            .addAction(android.R.drawable.ic_media_pause, "Snooze 10m", snoozeIntent)
+            .addAction(android.R.drawable.checkbox_on_background, "Complete", completeIntent)
+            .addAction(android.R.drawable.ic_media_pause, "Snooze ${AlertPreferences.getSnoozeMinutes(context)}m", snoozeIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissIntent)
 
         if (strength == AlertStrength.STRONG && !isPulseRepost && !dndActive) {
@@ -791,6 +926,19 @@ object AlarmScheduler {
         }
 
         val notifId = reminder.id.toInt()
+        if (isPulseRepost) {
+            // A repeat alert must never resurrect a notification the user already removed
+            // (for example by swiping it away on the watch while this repeat was being prepared).
+            val stillOnScreen = try {
+                nm.activeNotifications.any { it.id == notifId }
+            } catch (_: Exception) {
+                true
+            }
+            if (!stillOnScreen) {
+                stopWatchPulse(context, reminder.id)
+                return
+            }
+        }
         repostInProgress = true
         try {
             if (isPulseRepost) {
@@ -1006,6 +1154,7 @@ object AlarmScheduler {
         if (cancelNotification && reminderId > 0L) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(reminderId.toInt())
+            cancelEscalation(context, reminderId)
         }
     }
 
@@ -1162,12 +1311,46 @@ class AlarmReceiver : BroadcastReceiver() {
 
         when (intent.action) {
             AlarmScheduler.ACTION_DISMISS -> {
-                ReminderLog.markResolved(context, reminderId, ReminderLog.DISMISSED)
+                val note = when (intent.getStringExtra(AlarmScheduler.EXTRA_DISMISS_SOURCE)) {
+                    "swipe" -> "Swiped away (on the phone, or on the watch if it syncs)"
+                    "button" -> "Dismiss button on the notification"
+                    else -> ""
+                }
+                ReminderLog.markResolved(context, reminderId, ReminderLog.DISMISSED, note)
                 AlarmScheduler.stopAlertEffects(context, reminderId)
                 return
             }
             AlarmScheduler.ACTION_SNOOZE -> {
-                AlarmScheduler.snoozeReminder(context, reminderId, 10)
+                AlarmScheduler.snoozeReminder(context, reminderId)
+                return
+            }
+            AlarmScheduler.ACTION_COMPLETE -> {
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        AlarmScheduler.completeReminderFromAlert(context, reminderId)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+                return
+            }
+            AlarmScheduler.ACTION_ESCALATE -> {
+                val escalated = intent.getIntExtra(AlarmScheduler.EXTRA_ESCALATION_COUNT, 0)
+                // Only escalate while the alert is still on screen, meaning nobody has responded.
+                if (!AlarmScheduler.isReminderNotificationPosted(context, reminderId)) return
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val dao = ReminderDatabase.getInstance(context).reminderDao()
+                        val reminder = dao.getReminderById(reminderId)
+                        if (reminder != null && !reminder.isCompleted && !reminder.isDeleted) {
+                            AlarmScheduler.escalateReminder(context, reminder, escalated + 1)
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
                 return
             }
             AlarmScheduler.ACTION_WATCH_PULSE -> {
@@ -1207,6 +1390,8 @@ class AlarmReceiver : BroadcastReceiver() {
 
                 AlarmScheduler.postReminderNotification(context, reminder, isPulseRepost = false)
                 ReminderLog.recordTriggered(context, reminder.id, reminder.title)
+                AlarmScheduler.scheduleEscalation(context, reminder.id, 0)
+                AutoBackup.runIfDue(context)
 
                 val converters = Converters()
                 val rule = converters.jsonToRepeatRule(reminder.repeatRuleJson)
@@ -1335,6 +1520,27 @@ class FullScreenAlertActivity : ComponentActivity() {
                             }
                         }
 
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = {
+                                if (reminderId > 0L) {
+                                    val appContext = applicationContext
+                                    CoroutineScope(Dispatchers.IO).launch {
+                                        AlarmScheduler.completeReminderFromAlert(appContext, reminderId)
+                                    }
+                                } else {
+                                    AlarmScheduler.stopAlertEffects(this@FullScreenAlertActivity, -1L)
+                                }
+                                finish()
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                        ) {
+                            Text("Complete", color = Color.White, fontSize = 16.sp)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -1342,7 +1548,7 @@ class FullScreenAlertActivity : ComponentActivity() {
                             OutlinedButton(
                                 onClick = {
                                     if (reminderId > 0L) {
-                                        AlarmScheduler.snoozeReminder(this@FullScreenAlertActivity, reminderId, 10)
+                                        AlarmScheduler.snoozeReminder(this@FullScreenAlertActivity, reminderId)
                                     } else {
                                         AlarmScheduler.stopAlertEffects(this@FullScreenAlertActivity, -1L)
                                     }
@@ -1353,11 +1559,11 @@ class FullScreenAlertActivity : ComponentActivity() {
                                     .weight(1f)
                                     .height(56.dp)
                             ) {
-                                Text("Snooze 10m", color = Color.White, fontSize = 16.sp)
+                                Text("Snooze ${AlertPreferences.getSnoozeMinutes(this@FullScreenAlertActivity)}m", color = Color.White, fontSize = 16.sp)
                             }
                             Button(
                                 onClick = {
-                                    ReminderLog.markResolved(this@FullScreenAlertActivity, reminderId, ReminderLog.DISMISSED)
+                                    ReminderLog.markResolved(this@FullScreenAlertActivity, reminderId, ReminderLog.DISMISSED, "Dismiss button on the full-screen alert")
                                     AlarmScheduler.stopAlertEffects(this@FullScreenAlertActivity, reminderId)
                                     finish()
                                 },
@@ -1369,6 +1575,7 @@ class FullScreenAlertActivity : ComponentActivity() {
                             ) {
                                 Text("Dismiss", color = Color.White, fontSize = 16.sp)
                             }
+                        }
                         }
                     }
                 }
@@ -1403,7 +1610,8 @@ object ReminderLog {
         val title: String,
         val triggeredAtMillis: Long,
         val outcome: String,
-        val outcomeAtMillis: Long?
+        val outcomeAtMillis: Long?,
+        val note: String = ""
     )
 
     private const val FILE_NAME = "reminder_log.json"
@@ -1434,7 +1642,8 @@ object ReminderLog {
                         title = o.optString("title", ""),
                         triggeredAtMillis = o.optLong("trig"),
                         outcome = o.optString("outcome", PENDING),
-                        outcomeAtMillis = if (o.has("outAt") && !o.isNull("outAt")) o.optLong("outAt") else null
+                        outcomeAtMillis = if (o.has("outAt") && !o.isNull("outAt")) o.optLong("outAt") else null,
+                        note = o.optString("note", "")
                     )
                 )
             }
@@ -1454,6 +1663,7 @@ object ReminderLog {
                 o.put("trig", e.triggeredAtMillis)
                 o.put("outcome", e.outcome)
                 e.outcomeAtMillis?.let { o.put("outAt", it) }
+                if (e.note.isNotEmpty()) o.put("note", e.note)
                 arr.put(o)
             }
             file(context).writeText(arr.toString())
@@ -1488,14 +1698,23 @@ object ReminderLog {
     }
 
     /** Sets the outcome on the most recent trigger of this reminder that has no outcome yet. */
-    fun markResolved(context: Context, reminderId: Long, outcome: String) {
+    fun markResolved(context: Context, reminderId: Long, outcome: String, note: String = "") {
         synchronized(lock) {
             val list = readAll(context)
             val idx = list.indexOfLast { it.reminderId == reminderId && it.outcome == PENDING }
             if (idx < 0) return
-            list[idx] = list[idx].copy(outcome = outcome, outcomeAtMillis = System.currentTimeMillis())
+            list[idx] = list[idx].copy(
+                outcome = outcome,
+                outcomeAtMillis = System.currentTimeMillis(),
+                note = note
+            )
             writeAll(context, list)
         }
+    }
+
+    /** True while the latest trigger of this reminder has had no response yet. */
+    fun hasPending(context: Context, reminderId: Long): Boolean = synchronized(lock) {
+        readAll(context).any { it.reminderId == reminderId && it.outcome == PENDING }
     }
 
     /** Newest first. */

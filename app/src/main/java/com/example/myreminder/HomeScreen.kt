@@ -178,6 +178,9 @@ fun HomeScreen(
     onRestoreBackupClick: () -> Unit = {},
     onSoundVibrationSettingsClick: () -> Unit = {},
     onHelpClick: () -> Unit = {},
+    onHealthCheckClick: () -> Unit = {},
+    onTemplatesClick: () -> Unit = {},
+    onRuleActivityClick: () -> Unit = {},
     onAboutClick: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -458,6 +461,36 @@ fun HomeScreen(
                                         menuContext.startActivity(
                                             android.content.Intent(menuContext, NotificationRulesActivity::class.java)
                                         )
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Rule activity & test") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.History, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onRuleActivityClick()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Templates") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onTemplatesClick()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Health check") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onHealthCheckClick()
                                     }
                                 )
                                 DropdownMenuItem(

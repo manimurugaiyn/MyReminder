@@ -254,7 +254,7 @@ object NotificationRuleEngine {
         title: String,
         text: String = "",
         now: Long = System.currentTimeMillis()
-    ) {
+    ): Long {
         val db = ReminderDatabase.getInstance(context)
         val dao = db.reminderDao()
         val converters = Converters()
@@ -295,6 +295,7 @@ object NotificationRuleEngine {
             sourceAppName = resolvedAppName,
             receivedAtMillis = now
         )
+        return newId
     }
 
     fun createReminder(
@@ -339,6 +340,20 @@ object NotificationRuleEngine {
         }.getOrDefault("")
 
         val now = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
+        val notification = sbn.notification
+        val isGroupSummary = notification != null &&
+            (notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY) != 0
+        val notificationKey = sbn.key ?: ""
+        val sourceInfo = buildString {
+            append("posted ").append(SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(now)))
+            append(" | id=").append(sbn.id)
+            append(" | key=").append(notificationKey.takeLast(44))
+            notification?.channelId?.let { append(" | channel=").append(it) }
+            append(" | profile=").append(sbn.user?.toString() ?: "?")
+            notification?.group?.let { append(" | group=").append(it.takeLast(20)) }
+            if (isGroupSummary) append(" | GROUP SUMMARY")
+            if (text.isNotBlank()) append(" | text: ").append(text.replace('\n', ' ').take(70))
+        }
 
         runBlocking(Dispatchers.IO) {
             processNotificationSuspend(
@@ -347,8 +362,27 @@ object NotificationRuleEngine {
                 title = title,
                 text = text,
                 resolvedAppLabel = resolvedAppLabel,
-                now = now
+                now = now,
+                notificationKey = notificationKey,
+                isGroupSummary = isGroupSummary,
+                sourceInfo = sourceInfo
             )
+        }
+    }
+
+    /** Notifications already handled, by key, so an updated notification with the same words is not counted again. */
+    private val seenNotifications = object : LinkedHashMap<String, Pair<Int, Long>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Int, Long>>?): Boolean =
+            size > 200
+    }
+
+    private fun isUnchangedRepeat(key: String, title: String, text: String, now: Long): Boolean {
+        if (key.isBlank()) return false
+        val hash = (title.trim() + "\u0000" + text.trim()).hashCode()
+        synchronized(seenNotifications) {
+            val previous = seenNotifications[key]
+            seenNotifications[key] = hash to now
+            return previous != null && previous.first == hash && now - previous.second < 6 * 3_600_000L
         }
     }
 
@@ -358,34 +392,82 @@ object NotificationRuleEngine {
         title: String,
         text: String = "",
         resolvedAppLabel: String,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        notificationKey: String = "",
+        isGroupSummary: Boolean = false,
+        sourceInfo: String = ""
     ) {
         val rules = NotificationRuleStore.load(context)
         if (rules.isEmpty()) return
 
+        val repeatOfSameNotification = isUnchangedRepeat(notificationKey, title, text, now)
+
         var changed = false
         val updatedRules = rules.map { rule ->
+            val samePackage = rule.enabled && rule.packageName.isNotBlank() &&
+                rule.packageName.equals(pkg, ignoreCase = true)
             if (!matches(rule, pkg, title, text)) {
+                // Only record misses for rules tied to this app, so the log shows why a rule did not fire.
+                if (samePackage) {
+                    RuleLog.record(
+                        context, rule.name, pkg, title, RuleLog.NOT_MATCHED,
+                        "Keywords did not match", sourceInfo = sourceInfo
+                    )
+                }
+                rule
+            } else if (isGroupSummary) {
+                RuleLog.record(
+                    context, rule.name, pkg, title, RuleLog.SKIPPED_SUMMARY,
+                    "Matched, but this is the app's group summary notification, not a new message",
+                    sourceInfo = sourceInfo
+                )
+                rule
+            } else if (repeatOfSameNotification) {
+                RuleLog.record(
+                    context, rule.name, pkg, title, RuleLog.SKIPPED_UPDATE,
+                    "Matched, but this same notification was already handled and only updated",
+                    sourceInfo = sourceInfo
+                )
                 rule
             } else {
                 val dedupeWindowMs = rule.dedupeMinutes.coerceAtLeast(1) * 60_000L
                 if (rule.lastTriggeredMillis > 0L && (now - rule.lastTriggeredMillis) < dedupeWindowMs) {
+                    RuleLog.record(
+                        context, rule.name, pkg, title, RuleLog.SKIPPED_DUPLICATE,
+                        "Matched, but the rule already fired within ${rule.dedupeMinutes} min",
+                        sourceInfo = sourceInfo
+                    )
                     rule
                 } else {
-                    createReminderSuspend(
-                        context = context,
-                        rule = rule,
-                        packageName = pkg,
-                        appLabel = resolvedAppLabel.ifBlank { rule.appLabel },
-                        title = title,
-                        text = text,
-                        now = now
-                    )
-                    changed = true
-                    rule.copy(
-                        lastTriggeredMillis = now,
-                        triggerCount = rule.triggerCount + 1
-                    )
+                    try {
+                        val newId = createReminderSuspend(
+                            context = context,
+                            rule = rule,
+                            packageName = pkg,
+                            appLabel = resolvedAppLabel.ifBlank { rule.appLabel },
+                            title = title,
+                            text = text,
+                            now = now
+                        )
+                        RuleLog.record(
+                            context, rule.name, pkg, title, RuleLog.CREATED,
+                            "Created: " + formatTitle(rule, resolvedAppLabel.ifBlank { rule.appLabel }, title, text),
+                            reminderId = newId,
+                            sourceInfo = sourceInfo
+                        )
+                        changed = true
+                        rule.copy(
+                            lastTriggeredMillis = now,
+                            triggerCount = rule.triggerCount + 1
+                        )
+                    } catch (e: Exception) {
+                        RuleLog.record(
+                            context, rule.name, pkg, title, RuleLog.ERROR,
+                            e.localizedMessage ?: "Could not create the reminder",
+                            sourceInfo = sourceInfo
+                        )
+                        rule
+                    }
                 }
             }
         }

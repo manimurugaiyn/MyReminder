@@ -11,6 +11,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -385,6 +390,25 @@ private fun RuleEditor(
                     TextButton(onClick = { onSave(draft()) }, enabled = canSave) { Text("Save") }
                 }
             )
+        },
+        // Save and Cancel stay pinned at the bottom, and rise above the keyboard while typing.
+        bottomBar = {
+            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
+                    Button(
+                        onClick = { onSave(draft()) },
+                        enabled = canSave,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Save") }
+                }
+            }
         }
     ) { padding ->
         Column(
@@ -531,7 +555,6 @@ private fun RuleEditor(
             if (!canSave) {
                 Text("Pick an app or enter at least one keyword to save.", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
             }
-            OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
             Spacer(Modifier.height(24.dp))
         }
     }

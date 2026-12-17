@@ -20,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -86,6 +87,14 @@ data class ImportCandidate(
     val repeatRule: RepeatRule
 )
 
+/** One line of the combined log: either a reminder alert or a notification-rule action. */
+private data class LogRow(
+    val timeMillis: Long,
+    val title: String,
+    val lines: List<String>,
+    val filterKey: String
+)
+
 /** Title compared without case, extra spaces or surrounding whitespace. */
 private fun normalizedReminderTitle(title: String): String =
     title.trim().replace(Regex("\\s+"), " ").lowercase(Locale.getDefault())
@@ -128,7 +137,7 @@ private fun jsonArrayToStringList(arr: JSONArray?): List<String> {
     }
 }
 
-private fun notificationRuleToJson(rule: NotificationRule): JSONObject = JSONObject().apply {
+fun notificationRuleToJson(rule: NotificationRule): JSONObject = JSONObject().apply {
     put("id", rule.id)
     put("name", rule.name)
     put("enabled", rule.enabled)
@@ -325,6 +334,12 @@ fun MyReminderRoot(
     var showImportDialog by remember { mutableStateOf(false) }
     var importDuplicateIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var showHealthDialog by remember { mutableStateOf(false) }
+    var showTemplatesDialog by remember { mutableStateOf(false) }
+    var showRuleActivityDialog by remember { mutableStateOf(false) }
+    var backupSettingsRefresh by remember { mutableIntStateOf(0) }
+    var snoozeMinutes by remember { mutableIntStateOf(AlertPreferences.getSnoozeMinutes(context)) }
+    var escalationMinutes by remember { mutableIntStateOf(AlertPreferences.getEscalationMinutes(context)) }
     var showEmptyRecycleConfirm by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
@@ -398,6 +413,8 @@ fun MyReminderRoot(
         watchIntervalText = watchPulseIntervalSec.toString()
         watchPulseDurationSec = AlertPreferences.getWatchPulseDurationSec(context)
         swipeDeletePercent = AlertPreferences.getSwipeDeletePercent(context)
+        snoozeMinutes = AlertPreferences.getSnoozeMinutes(context)
+        escalationMinutes = AlertPreferences.getEscalationMinutes(context)
         selectedWidgetTheme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
     }
 
@@ -419,6 +436,7 @@ fun MyReminderRoot(
                 dao.purgeOldDeletedReminders(now - recDays * 86_400_000L)
             }
             ReminderLog.purgeOld(context)
+            AutoBackup.runIfDue(context)
             ReminderWidgetProvider.notifyAllWidgets(context)
         }
     }
@@ -551,6 +569,110 @@ fun MyReminderRoot(
                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
                 Toast.makeText(context, "Could not save reminder: ${e.localizedMessage ?: "database error"}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val pickBackupFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            AutoBackup.setTreeUri(context, uri)
+            if (AutoBackup.frequencyDays(context) == 0) AutoBackup.setFrequencyDays(context, 7)
+            backupSettingsRefresh++
+            scope.launch {
+                val message = AutoBackup.runBackupNow(context)
+                backupSettingsRefresh++
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val exportLogLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val csv = withContext(Dispatchers.IO) {
+                        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                        fun esc(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
+                        buildString {
+                            append("Reminder,Triggered,Outcome,Outcome time,Note\n")
+                            ReminderLog.getAll(context).forEach { e ->
+                                append(esc(e.title)).append(',')
+                                append(fmt.format(Date(e.triggeredAtMillis))).append(',')
+                                append(esc(ReminderLog.outcomeLabel(e.outcome))).append(',')
+                                append(e.outcomeAtMillis?.let { fmt.format(Date(it)) } ?: "").append(',')
+                                append(esc(e.note)).append('\n')
+                            }
+                            RuleLog.getAll(context).filter { it.result != RuleLog.NOT_MATCHED }.forEach { r ->
+                                append(esc("[Rule] " + r.ruleName + ": " + r.notificationTitle)).append(',')
+                                append(fmt.format(Date(r.timeMillis))).append(',')
+                                append(esc(RuleLog.resultLabel(r.result))).append(',')
+                                append("").append(',')
+                                append(esc(r.detail + " " + r.sourceInfo)).append('\n')
+                            }
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                        } ?: error("Unable to open output stream")
+                    }
+                    Toast.makeText(context, "Log exported", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Log export failed: ${e.localizedMessage ?: "error"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    fun createFromTemplate(t: ReminderTemplates.Template) {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val trigger = if (t.isAllDay) {
+                java.util.Calendar.getInstance().apply {
+                    add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            } else {
+                ReminderTemplates.nextTriggerFor(t, now)
+            }
+            val entity = ReminderEntity(
+                title = t.title,
+                triggerTimeMillis = trigger,
+                isAllDay = t.isAllDay,
+                placeName = t.placeName,
+                categoryId = if (categories.any { it.id == t.categoryId }) t.categoryId else 1L,
+                alertStrength = t.alertStrength,
+                repeatRuleJson = t.repeatRuleJson,
+                checklistJson = t.checklistJson,
+                createdAtMillis = now,
+                lastModifiedMillis = now
+            )
+            try {
+                val newId = withContext(Dispatchers.IO) { dao.insertReminder(entity) }
+                val saved = entity.copy(id = newId)
+                if (saved.triggerTimeMillis != null) {
+                    AlarmScheduler.ensureChannels(context)
+                    AlarmScheduler.scheduleReminder(context, saved)
+                }
+                ReminderWidgetProvider.notifyAllWidgets(context)
+                homeRefreshKey++
+                Toast.makeText(context, "Added: ${t.title}", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Could not add: ${e.localizedMessage ?: "error"}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1189,6 +1311,9 @@ fun MyReminderRoot(
                 onHelpClick = {
                     showHelpDialog = true
                 },
+                onHealthCheckClick = { showHealthDialog = true },
+                onTemplatesClick = { showTemplatesDialog = true },
+                onRuleActivityClick = { showRuleActivityDialog = true },
                 onAboutClick = {
                     showAboutDialog = true
                 }
@@ -1940,6 +2065,55 @@ fun MyReminderRoot(
                     item {
                         HorizontalDivider(color = DividerGray)
                         Spacer(modifier = Modifier.height(8.dp))
+                        Text("Snooze time", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m", 60 to "1h").forEach { (minutes, label) ->
+                                FilterChip(
+                                    selected = snoozeMinutes == minutes,
+                                    onClick = {
+                                        snoozeMinutes = minutes
+                                        AlertPreferences.setSnoozeMinutes(context, minutes)
+                                    },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Repeat unanswered alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "If you do not respond, the alert comes back as a Strong alert after this time, up to 3 times.",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0 to "Off", 5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m").forEach { (minutes, label) ->
+                                FilterChip(
+                                    selected = escalationMinutes == minutes,
+                                    onClick = {
+                                        escalationMinutes = minutes
+                                        AlertPreferences.setEscalationMinutes(context, minutes)
+                                    },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = DividerGray)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        AutoBackupSettings(
+                            refreshKey = backupSettingsRefresh,
+                            onPickFolder = { pickBackupFolderLauncher.launch(null) }
+                        )
+                    }
+
+                    item {
+                        HorizontalDivider(color = DividerGray)
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text("Duplicates", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -2030,55 +2204,122 @@ fun MyReminderRoot(
 
     if (showLogDialog) {
         var logEntries by remember { mutableStateOf(ReminderLog.getAll(context)) }
+        var ruleEntries by remember { mutableStateOf(RuleLog.getAll(context)) }
+        var logFilter by remember { mutableStateOf("ALL") }
         val logTimeFormat = remember { SimpleDateFormat("EEE, MMM d, h:mm:ss a", Locale.getDefault()) }
+        val weekAgo = System.currentTimeMillis() - 7 * 86_400_000L
+        val lastWeek = logEntries.filter { it.triggeredAtMillis >= weekAgo }
+        val completedCount = lastWeek.count { it.outcome == ReminderLog.COMPLETED }
+        val dismissedCount = lastWeek.count { it.outcome == ReminderLog.DISMISSED }
+        val snoozedCount = lastWeek.count { it.outcome == ReminderLog.SNOOZED }
+        val noActionCount = lastWeek.count { it.outcome == ReminderLog.PENDING }
+        val completionPercent = if (lastWeek.isEmpty()) 0 else completedCount * 100 / lastWeek.size
+        // Notification-rule actions that matter (misses are left to Rule activity).
+        val ruleRuns = ruleEntries.filter { it.result != RuleLog.NOT_MATCHED }
+        val createdByReminder = ruleRuns
+            .filter { it.result == RuleLog.CREATED && it.reminderId > 0L }
+            .associateBy { it.reminderId }
+        val rows = (
+            logEntries.map { entry ->
+                val lines = mutableListOf<String>()
+                lines.add("Triggered: ${logTimeFormat.format(Date(entry.triggeredAtMillis))}")
+                val outcomeTime = entry.outcomeAtMillis
+                lines.add(
+                    if (outcomeTime != null) {
+                        "${ReminderLog.outcomeLabel(entry.outcome)}: ${logTimeFormat.format(Date(outcomeTime))}"
+                    } else {
+                        ReminderLog.outcomeLabel(entry.outcome)
+                    }
+                )
+                if (entry.note.isNotBlank()) lines.add(entry.note)
+                createdByReminder[entry.reminderId]?.let { r ->
+                    lines.add("Created by rule \"${r.ruleName}\" from ${r.packageName} (notification: ${r.notificationTitle})")
+                }
+                LogRow(entry.triggeredAtMillis, entry.title, lines, entry.outcome)
+            } + ruleRuns.map { r ->
+                val lines = mutableListOf<String>()
+                lines.add(logTimeFormat.format(Date(r.timeMillis)))
+                lines.add("App: ${r.packageName}   Notification: ${r.notificationTitle}")
+                if (r.detail.isNotBlank()) lines.add(r.detail)
+                if (r.sourceInfo.isNotBlank()) lines.add(r.sourceInfo)
+                if (r.reminderId > 0L) lines.add("Reminder id: ${r.reminderId}")
+                LogRow(r.timeMillis, "Rule \"${r.ruleName}\": ${RuleLog.resultLabel(r.result)}", lines, "RULE")
+            }
+        ).sortedByDescending { it.timeMillis }
+        val shownRows = if (logFilter == "ALL") rows else rows.filter { it.filterKey == logFilter }
         AlertDialog(
             onDismissRequest = { showLogDialog = false },
             containerColor = CardWhite,
             title = { Text("Reminder log", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
-                if (logEntries.isEmpty()) {
-                    Text("No reminders have triggered yet.", color = TextSecondary)
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 480.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Last 7 days: ${lastWeek.size} triggered. Completed $completedCount ($completionPercent%), dismissed $dismissedCount, snoozed $snoozedCount, no action $noActionCount.",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        itemsIndexed(logEntries) { _, entry ->
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    entry.title,
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    "Triggered: ${logTimeFormat.format(Date(entry.triggeredAtMillis))}",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                                val outcomeTime = entry.outcomeAtMillis
-                                Text(
-                                    if (outcomeTime != null) {
-                                        "${ReminderLog.outcomeLabel(entry.outcome)}: ${logTimeFormat.format(Date(outcomeTime))}"
-                                    } else {
-                                        ReminderLog.outcomeLabel(entry.outcome)
-                                    },
-                                    color = AccentBlue,
-                                    fontSize = 12.sp
-                                )
+                        listOf(
+                            "ALL" to "All",
+                            ReminderLog.COMPLETED to "Completed",
+                            ReminderLog.DISMISSED to "Dismissed",
+                            ReminderLog.SNOOZED to "Snoozed",
+                            ReminderLog.PENDING to "No action",
+                            "RULE" to "Rule runs"
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = logFilter == key,
+                                onClick = { logFilter = key },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                    if (shownRows.isEmpty()) {
+                        Text("No entries to show.", color = TextSecondary)
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(shownRows) { _, row ->
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        row.title,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp
+                                    )
+                                    row.lines.forEachIndexed { index, line ->
+                                        Text(
+                                            line,
+                                            color = if (index == 1 && row.filterKey != "RULE") AccentBlue else TextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        ReminderLog.clear(context)
-                        logEntries = ReminderLog.getAll(context)
+                Row {
+                    TextButton(onClick = { exportLogLauncher.launch("MyReminder-log.csv") }) {
+                        Text("Export CSV", color = AccentBlue)
                     }
-                ) {
-                    Text("Clear log", color = TextSecondary)
+                    TextButton(
+                        onClick = {
+                            ReminderLog.clear(context)
+                            RuleLog.clear(context)
+                            logEntries = ReminderLog.getAll(context)
+                            ruleEntries = RuleLog.getAll(context)
+                        }
+                    ) {
+                        Text("Clear", color = TextSecondary)
+                    }
                 }
             },
             confirmButton = {
@@ -2089,71 +2330,18 @@ fun MyReminderRoot(
         )
     }
 
-    if (showVoiceSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { closeVoiceSheet() },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = CardWhite,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Mic,
-                    contentDescription = null,
-                    tint = if (voiceFailed) TextSecondary else AccentBlue,
-                    modifier = Modifier.size(44.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = voiceStatus,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 17.sp
-                )
-                if (voicePartialText.isNotBlank() && !voiceFailed) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = voicePartialText,
-                        color = TextSecondary,
-                        fontSize = 15.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
-                Spacer(modifier = Modifier.height(18.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { closeVoiceSheet() },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Cancel", color = TextSecondary)
-                    }
-                    Button(
-                        onClick = {
-                            if (voiceFailed) {
-                                beginListening()
-                            } else {
-                                try {
-                                    recognizerHolder[0]?.stopListening()
-                                } catch (_: Exception) {
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (voiceFailed) "Try again" else "Done")
-                    }
-                }
-                Spacer(modifier = Modifier.height(28.dp))
-            }
-        }
+    if (showHealthDialog) {
+        HealthCheckDialog(onDismiss = { showHealthDialog = false })
+    }
+    if (showTemplatesDialog) {
+        TemplatesDialog(
+            activeReminders = activeReminders,
+            onUseTemplate = { createFromTemplate(it) },
+            onDismiss = { showTemplatesDialog = false }
+        )
+    }
+    if (showRuleActivityDialog) {
+        RuleActivityDialog(onDismiss = { showRuleActivityDialog = false })
     }
 
     if (showHelpDialog) {
@@ -2162,12 +2350,15 @@ fun MyReminderRoot(
             "Your list" to "Tap a reminder to open it. Tap its circle to complete it. Swipe left to move it to Recycle, or press and hold for a delete prompt. How far you must swipe is set in Settings & sound under Swipe left to delete. Use the search icon to find reminders by title.",
             "Sort and group" to "The sort icon at the top sets the order and how the list is grouped. Group by Day, Week, Month or Year puts a heading above each period, and reminders with no date or time are collected under No date or time at the end. Choose No grouping for the plain Past and Upcoming view. Grouping applies when sorted by Next reminder time.",
             "Categories" to "Tap the list icon or title at the top left. Add a category, rename it with the pencil icon, or delete it with the bin icon. Deleting a category keeps its reminders and moves them to My reminders, which cannot be deleted. Completed and Recycle are also opened from here.",
-            "Alerts" to "Each reminder uses Light, Medium or Strong. Strong plays your ringtone, vibrates, and shows a full-screen alert with Snooze and Dismiss. Choose the ringtone and vibration in Settings & sound. With Silent and No Vibration the phone stays quiet, and Do Not Disturb is respected.",
+            "Alerts" to "Each reminder uses Light, Medium or Strong. Strong plays your ringtone, vibrates, and shows a full-screen alert with Complete, Snooze and Dismiss. The same Complete, Snooze and Dismiss buttons are on the notification. Choose the ringtone, vibration and snooze time (5 minutes to 1 hour) in Settings & sound. Repeat unanswered alerts brings an alert back as a Strong alert if you do not respond, after 5 to 30 minutes, up to 3 times. With Silent and No Vibration the phone stays quiet, and Do Not Disturb is respected.",
             "Galaxy Watch" to "Turn on Remind on Watch in Settings & sound to keep re-alerting your watch. You set the seconds between alerts (3 to 300) and how long it continues, from 1 minute to until dismissed. Your phone notifications must be mirrored to the watch in the Galaxy Wearable app.",
             "Notification rules" to "Rules turn notifications from other apps into reminders automatically. Open Notification rules from the menu, add a rule, and choose the app and the words to match. Android must allow MyReminder to read notifications: Settings, Notifications, Device and app notifications. For an app installed outside the Play Store, first open App info, then the menu, then Allow restricted settings.",
+            "Rule activity" to "Open Rule activity & test from the menu. Activity lists what each rule did with each notification: created a reminder, did not match, skipped because it fired recently, or an error. Test a rule lets you type a sample notification and see which rules would fire and what the reminder would be called, without creating anything.",
+            "Templates" to "Open Templates from the menu. Save any active reminder as a template, then tap Use to add it again with its repeat, alert strength, category, place and time of day. A template with a time is scheduled for the next time that clock time comes round.",
+            "Health check" to "Open Health check from the menu to see whether notifications, exact alarms, full-screen alerts, battery, notification access and automatic backup are set up for reliable alerts. Each problem has a button that opens the right settings screen, and the list updates when you come back.",
             "Import from screenshots" to "From the menu choose Import from screenshots and pick one or more images. Detected reminders are listed for you to confirm. A reminder that already exists with the same title, time and repeat is marked Already exists and left unselected, and is never added twice.",
-            "Reminder log" to "In Settings & sound, View reminder log shows when each reminder triggered and what happened: Completed, Dismissed manually, Snoozed, or No action taken. Choose 7, 14, 30 or 90 days, or Never, to have old entries deleted automatically. Clear log removes them now.",
-            "Backup and restore" to "Export backup saves reminders, notification rules and settings to a JSON file. Restore backup reads it back. Restoring the same file again will not create duplicates: anything that already exists is skipped. If earlier restores left duplicates, use Remove duplicate reminders in Settings & sound.",
+            "Reminder log" to "In Settings & sound, View reminder log shows when each reminder triggered and what happened: Completed, Dismissed manually (with how it was dismissed), Snoozed, or No action taken. The top line summarises the last 7 days. Filter by outcome, or choose Rule runs to see what each notification rule did: which app and notification triggered it, whether it created a reminder or skipped it and why. A reminder created by a rule says so in its own entry. Export CSV saves everything as a spreadsheet file. Choose 7, 14, 30 or 90 days, or Never, to have old entries deleted automatically.",
+            "Backup and restore" to "Export backup saves reminders, notification rules and settings to a JSON file. Restore backup reads it back, and restoring the same file twice will not create duplicates. Automatic backup in Settings & sound saves a backup daily or weekly to a folder you choose and keeps the newest 7, so your data survives an uninstall. If earlier restores left duplicates, use Remove duplicate reminders.",
             "Completed and Recycle" to "Completed reminders stay in Completed. Deleted reminders stay in Recycle and can be restored. Recycle is emptied automatically after the number of days you choose in Settings & sound, or use Empty recycle in the menu.",
             "Widgets" to "Add the MyReminder widget from your home screen's widget picker. It lists upcoming reminders and has buttons to add one and to start voice input. Choose the widget colours in Settings & sound.",
             "If alerts do not appear" to "Set MyReminder battery usage to Unrestricted, allow notifications and alarms for the app, and check that your phone is not in Do Not Disturb. Reinstalling the app resets notification access and deletes saved rules unless you restore a backup."
