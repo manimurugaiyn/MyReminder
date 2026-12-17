@@ -333,6 +333,18 @@ fun MyReminderRoot(
     var logRetentionDays by remember {
         mutableIntStateOf(AlertPreferences.getLogRetentionDays(context))
     }
+    var watchPulseIntervalSec by remember {
+        mutableIntStateOf(AlertPreferences.getWatchPulseIntervalSec(context))
+    }
+    var watchIntervalText by remember {
+        mutableStateOf(AlertPreferences.getWatchPulseIntervalSec(context).toString())
+    }
+    var watchPulseDurationSec by remember {
+        mutableIntStateOf(AlertPreferences.getWatchPulseDurationSec(context))
+    }
+    var swipeDeletePercent by remember {
+        mutableIntStateOf(AlertPreferences.getSwipeDeletePercent(context))
+    }
     var selectedWidgetTheme by remember {
         mutableStateOf(WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context)))
     }
@@ -350,6 +362,10 @@ fun MyReminderRoot(
         completedRetentionDays = AlertPreferences.getCompletedRetentionDays(context)
         recycleRetentionDays = AlertPreferences.getRecycleRetentionDays(context)
         logRetentionDays = AlertPreferences.getLogRetentionDays(context)
+        watchPulseIntervalSec = AlertPreferences.getWatchPulseIntervalSec(context)
+        watchIntervalText = watchPulseIntervalSec.toString()
+        watchPulseDurationSec = AlertPreferences.getWatchPulseDurationSec(context)
+        swipeDeletePercent = AlertPreferences.getSwipeDeletePercent(context)
         selectedWidgetTheme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
     }
 
@@ -968,6 +984,7 @@ fun MyReminderRoot(
                 converters = converters,
                 isImporting = isImporting,
                 focusQuickAddTrigger = focusQuickAddTrigger,
+                swipeDeleteFraction = swipeDeletePercent / 100f,
                 onSelectCategory = { catId, completed, recycle ->
                     selectedCategoryId = catId
                     showCompleted = completed
@@ -1641,8 +1658,13 @@ fun MyReminderRoot(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Remind every 8s on Watch", color = TextPrimary, fontWeight = FontWeight.Medium)
-                                Text("Continuously re-alert Galaxy Watch until dismissed", fontSize = 12.sp, color = TextSecondary)
+                                Text("Remind every ${watchPulseIntervalSec}s on Watch", color = TextPrimary, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (watchPulseDurationSec == 0) "Re-alert Galaxy Watch until dismissed"
+                                    else "Re-alert Galaxy Watch for up to ${watchPulseDurationSec / 60} min or until dismissed",
+                                    fontSize = 12.sp,
+                                    color = TextSecondary
+                                )
                             }
                             Switch(
                                 checked = watchPulseEnabled,
@@ -1650,6 +1672,60 @@ fun MyReminderRoot(
                                     watchPulseEnabled = enabled
                                     AlertPreferences.setWatchPulseEnabled(context, enabled)
                                 }
+                            )
+                        }
+                    }
+
+                    if (watchPulseEnabled) {
+                        item {
+                            Text("Seconds between watch alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val intervalValue = watchIntervalText.toIntOrNull()
+                            OutlinedTextField(
+                                value = watchIntervalText,
+                                onValueChange = { raw ->
+                                    val digits = raw.filter { it.isDigit() }.take(3)
+                                    watchIntervalText = digits
+                                    val parsed = digits.toIntOrNull()
+                                    if (parsed != null && parsed in 3..300) {
+                                        watchPulseIntervalSec = parsed
+                                        AlertPreferences.setWatchPulseIntervalSec(context, parsed)
+                                    }
+                                },
+                                singleLine = true,
+                                isError = intervalValue == null || intervalValue !in 3..300,
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                                ),
+                                supportingText = { Text("Enter 3 to 300 seconds", fontSize = 12.sp) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("Keep re-alerting the watch for", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val durationPresets = listOf(60 to "1 min", 120 to "2 min", 300 to "5 min", 600 to "10 min")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                durationPresets.forEach { (seconds, label) ->
+                                    FilterChip(
+                                        selected = watchPulseDurationSec == seconds,
+                                        onClick = {
+                                            watchPulseDurationSec = seconds
+                                            AlertPreferences.setWatchPulseDurationSec(context, seconds)
+                                        },
+                                        label = { Text(label, fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+                            FilterChip(
+                                selected = watchPulseDurationSec == 0,
+                                onClick = {
+                                    watchPulseDurationSec = 0
+                                    AlertPreferences.setWatchPulseDurationSec(context, 0)
+                                },
+                                label = { Text("Until dismissed", fontSize = 12.sp) }
                             )
                         }
                     }
@@ -1749,6 +1825,27 @@ fun MyReminderRoot(
                                 )
                             }
                         }
+                    }
+
+                    item {
+                        HorizontalDivider(color = DividerGray)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Swipe left to delete", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Swipe distance needed: ${swipeDeletePercent}% of the card width. Lower is easier. Deleted reminders go to Recycle.",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = swipeDeletePercent.toFloat(),
+                            onValueChange = { swipeDeletePercent = Math.round(it / 5f) * 5 },
+                            onValueChangeFinished = {
+                                AlertPreferences.setSwipeDeletePercent(context, swipeDeletePercent)
+                            },
+                            valueRange = 20f..90f,
+                            steps = 13
+                        )
                     }
 
                     item {

@@ -84,6 +84,9 @@ object AlertPreferences {
     private const val KEY_ALL_DAY_HOUR = "all_day_alert_hour"
     private const val KEY_ALL_DAY_MINUTE = "all_day_alert_minute"
     private const val KEY_LOG_RETENTION_DAYS = "log_retention_days"
+    private const val KEY_WATCH_PULSE_INTERVAL_SEC = "watch_pulse_interval_sec"
+    private const val KEY_WATCH_PULSE_DURATION_SEC = "watch_pulse_duration_sec"
+    private const val KEY_SWIPE_DELETE_PERCENT = "swipe_delete_percent"
 
     val VIBRATION_LABELS = listOf(
         "Standard Pulse",
@@ -163,6 +166,30 @@ object AlertPreferences {
         prefs(context).edit().putInt(KEY_RECYCLE_RETENTION_DAYS, days).apply()
     }
 
+    /** Seconds between repeated watch alerts (user configurable, 3-300). */
+    fun getWatchPulseIntervalSec(context: Context): Int =
+        prefs(context).getInt(KEY_WATCH_PULSE_INTERVAL_SEC, 8).coerceIn(3, 300)
+
+    fun setWatchPulseIntervalSec(context: Context, seconds: Int) {
+        prefs(context).edit().putInt(KEY_WATCH_PULSE_INTERVAL_SEC, seconds.coerceIn(3, 300)).apply()
+    }
+
+    /** How long the watch keeps being re-alerted, in seconds. 0 = until dismissed. */
+    fun getWatchPulseDurationSec(context: Context): Int =
+        prefs(context).getInt(KEY_WATCH_PULSE_DURATION_SEC, 60).coerceIn(0, 3600)
+
+    fun setWatchPulseDurationSec(context: Context, seconds: Int) {
+        prefs(context).edit().putInt(KEY_WATCH_PULSE_DURATION_SEC, seconds.coerceIn(0, 3600)).apply()
+    }
+
+    /** Percent of the card width that must be swiped left to move a reminder to Recycle. */
+    fun getSwipeDeletePercent(context: Context): Int =
+        prefs(context).getInt(KEY_SWIPE_DELETE_PERCENT, 60).coerceIn(20, 90)
+
+    fun setSwipeDeletePercent(context: Context, percent: Int) {
+        prefs(context).edit().putInt(KEY_SWIPE_DELETE_PERCENT, percent.coerceIn(20, 90)).apply()
+    }
+
     fun getLogRetentionDays(context: Context): Int =
         prefs(context).getInt(KEY_LOG_RETENTION_DAYS, 30)
 
@@ -177,7 +204,7 @@ object AlertPreferences {
      */
     fun getChannelSignature(context: Context): String {
         val rawRingtone = prefs(context).getString(KEY_RINGTONE_URI, null) ?: "default"
-        return Integer.toHexString("$rawRingtone|${getVibrationIndex(context)}".hashCode())
+        return Integer.toHexString("$rawRingtone|${getVibrationIndex(context)}|${isWatchPulseEnabled(context)}".hashCode())
     }
 
     fun getWidgetThemeKey(context: Context): String =
@@ -277,6 +304,9 @@ object AlertPreferences {
             put(KEY_ALL_DAY_HOUR, getAllDayAlertHour(context))
             put(KEY_ALL_DAY_MINUTE, getAllDayAlertMinute(context))
             put(KEY_LOG_RETENTION_DAYS, getLogRetentionDays(context))
+            put(KEY_WATCH_PULSE_INTERVAL_SEC, getWatchPulseIntervalSec(context))
+            put(KEY_WATCH_PULSE_DURATION_SEC, getWatchPulseDurationSec(context))
+            put(KEY_SWIPE_DELETE_PERCENT, getSwipeDeletePercent(context))
         }
     }
 
@@ -331,6 +361,15 @@ object AlertPreferences {
             val minute = obj.optInt(KEY_ALL_DAY_MINUTE, getAllDayAlertMinute(context)).coerceIn(0, 59)
             editor.putInt(KEY_ALL_DAY_HOUR, hour)
             editor.putInt(KEY_ALL_DAY_MINUTE, minute)
+        }
+        if (obj.has(KEY_WATCH_PULSE_INTERVAL_SEC)) {
+            editor.putInt(KEY_WATCH_PULSE_INTERVAL_SEC, obj.optInt(KEY_WATCH_PULSE_INTERVAL_SEC, 8).coerceIn(3, 300))
+        }
+        if (obj.has(KEY_WATCH_PULSE_DURATION_SEC)) {
+            editor.putInt(KEY_WATCH_PULSE_DURATION_SEC, obj.optInt(KEY_WATCH_PULSE_DURATION_SEC, 60).coerceIn(0, 3600))
+        }
+        if (obj.has(KEY_SWIPE_DELETE_PERCENT)) {
+            editor.putInt(KEY_SWIPE_DELETE_PERCENT, obj.optInt(KEY_SWIPE_DELETE_PERCENT, 60).coerceIn(20, 90))
         }
         if (obj.has(KEY_LOG_RETENTION_DAYS)) {
             editor.putInt(KEY_LOG_RETENTION_DAYS, obj.optInt(KEY_LOG_RETENTION_DAYS, 30))
@@ -414,7 +453,7 @@ object AlarmScheduler {
     const val ACTION_WATCH_PULSE = "com.example.myreminder.ACTION_WATCH_PULSE"
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
 
-    private const val WATCH_PULSE_INTERVAL_MS = 8_000L
+    // Limit for the phone's own sound/vibration. The watch re-alert interval and duration are user settings.
     private const val WATCH_PULSE_MAX_DURATION_MS = 60_000L
 
     private var activePlayer: MediaPlayer? = null
@@ -441,6 +480,11 @@ object AlarmScheduler {
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
+
+        // With "No Vibration" the phone must stay quiet, but a notification only reaches the watch as an
+        // alert if it counts as alerting. A 1 ms vibration is imperceptible on the phone and keeps the watch alerts working.
+        val alertPattern: LongArray? = vibPattern
+            ?: if (AlertPreferences.isWatchPulseEnabled(context)) longArrayOf(0, 1) else null
 
         val lightId = channelIdFor(context, CHANNEL_LIGHT)
         val mediumId = channelIdFor(context, CHANNEL_MEDIUM)
@@ -470,9 +514,9 @@ object AlarmScheduler {
         ).apply {
             description = "Standard reminder notifications"
             setBypassDnd(false)
-            if (vibPattern != null) {
+            if (alertPattern != null) {
                 enableVibration(true)
-                this.vibrationPattern = vibPattern
+                this.vibrationPattern = alertPattern
             } else {
                 enableVibration(false)
             }
@@ -486,9 +530,9 @@ object AlarmScheduler {
         ).apply {
             description = "High-priority persistent reminder alerts"
             setBypassDnd(false)
-            if (vibPattern != null) {
+            if (alertPattern != null) {
                 enableVibration(true)
-                this.vibrationPattern = vibPattern
+                this.vibrationPattern = alertPattern
             } else {
                 enableVibration(false)
             }
@@ -503,9 +547,9 @@ object AlarmScheduler {
             description = "Repeats watch alert pulse every 8 seconds while active"
             setBypassDnd(false)
             // "No Vibration" means the phone stays quiet; the repeated re-post is what alerts the watch.
-            if (vibPattern != null) {
+            if (alertPattern != null) {
                 enableVibration(true)
-                this.vibrationPattern = vibPattern
+                this.vibrationPattern = alertPattern
             } else {
                 enableVibration(false)
             }
@@ -766,6 +810,7 @@ object AlarmScheduler {
 
     private fun scheduleWatchPulseHandlerTick(appContext: Context, reminderId: Long) {
         watchPulseHandler.removeCallbacksAndMessages(null)
+        val firstDelayMs = AlertPreferences.getWatchPulseIntervalSec(appContext) * 1000L
         watchPulseHandler.postDelayed(object : Runnable {
             override fun run() {
                 if (activePulseReminderId != reminderId) return
@@ -774,7 +819,8 @@ object AlarmScheduler {
                     return
                 }
                 val elapsed = System.currentTimeMillis() - pulseStartedAtMillis
-                if (elapsed >= WATCH_PULSE_MAX_DURATION_MS) {
+                val durationSec = AlertPreferences.getWatchPulseDurationSec(appContext)
+                if (durationSec > 0 && elapsed >= durationSec * 1000L) {
                     stopWatchPulse(appContext, reminderId)
                     return
                 }
@@ -793,9 +839,9 @@ object AlarmScheduler {
                     }
                 }
                 scheduleNextWatchPulseAlarm(appContext, reminderId)
-                watchPulseHandler.postDelayed(this, WATCH_PULSE_INTERVAL_MS)
+                watchPulseHandler.postDelayed(this, AlertPreferences.getWatchPulseIntervalSec(appContext) * 1000L)
             }
-        }, WATCH_PULSE_INTERVAL_MS)
+        }, firstDelayMs)
     }
 
     private fun triggerWatchPulseVibration(context: Context) {
@@ -817,7 +863,7 @@ object AlarmScheduler {
     private fun scheduleNextWatchPulseAlarm(context: Context, reminderId: Long) {
         if (isDoNotDisturbActive(context) || !AlertPreferences.isWatchPulseEnabled(context)) return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val nextPulseAt = System.currentTimeMillis() + WATCH_PULSE_INTERVAL_MS
+        val nextPulseAt = System.currentTimeMillis() + AlertPreferences.getWatchPulseIntervalSec(context) * 1000L
         val pending = buildTriggerPendingIntent(context, reminderId, ACTION_WATCH_PULSE)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
@@ -914,8 +960,8 @@ object AlarmScheduler {
                 }
                 val elapsed = System.currentTimeMillis() - startedAt
                 if (elapsed >= WATCH_PULSE_MAX_DURATION_MS) {
-                    // Sound/vibration time out, but the notification must stay until the user acts.
-                    stopAlertEffects(appContext, reminderId, cancelNotification = false)
+                    // Sound/vibration time out, but the notification and the watch re-alerts continue.
+                    stopAlertEffects(appContext, reminderId, cancelNotification = false, stopPulse = false)
                     return
                 }
                 if (!isReminderNotificationPosted(appContext, reminderId)) {
@@ -927,10 +973,15 @@ object AlarmScheduler {
         }, 2_000L)
     }
 
-    fun stopAlertEffects(context: Context, reminderId: Long = -1L, cancelNotification: Boolean = true) {
+    fun stopAlertEffects(
+        context: Context,
+        reminderId: Long = -1L,
+        cancelNotification: Boolean = true,
+        stopPulse: Boolean = true
+    ) {
         watchdogHandler.removeCallbacksAndMessages(null)
         activeAlertReminderId = -1L
-        stopWatchPulse(context, reminderId)
+        if (stopPulse) stopWatchPulse(context, reminderId)
         try {
             activePlayer?.stop()
             activePlayer?.release()

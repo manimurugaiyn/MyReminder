@@ -59,6 +59,7 @@ fun HomeScreen(
     converters: Converters,
     isImporting: Boolean = false,
     focusQuickAddTrigger: Int = 0,
+    swipeDeleteFraction: Float = 0.6f,
     onSelectCategory: (Long?, Boolean, Boolean) -> Unit,
     onAddCategory: (String) -> Unit,
     onRenameCategory: (CategoryEntity, String) -> Unit = { _, _ -> },
@@ -523,6 +524,7 @@ fun HomeScreen(
                     }
                     items(pastReminders, key = { "past_${it.id}_${it.lastModifiedMillis}" }) { reminder ->
                         SwipeableReminderCard(
+                            swipeDeleteFraction = swipeDeleteFraction,
                             reminder = reminder,
                             isPast = true,
                             converters = converters,
@@ -558,6 +560,7 @@ fun HomeScreen(
                             reminder.triggerTimeMillis != null &&
                             reminder.triggerTimeMillis < now
                         SwipeableReminderCard(
+                            swipeDeleteFraction = swipeDeleteFraction,
                             reminder = reminder,
                             isPast = itemIsPast,
                             converters = converters,
@@ -826,8 +829,6 @@ fun HomeScreen(
     }
 }
 
-private const val REQUIRED_SWIPE_FRACTION = 0.85f
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableReminderCard(
@@ -837,9 +838,11 @@ private fun SwipeableReminderCard(
     onToggleComplete: () -> Unit,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
-    onSwipeLeftToDelete: () -> Unit
+    onSwipeLeftToDelete: () -> Unit,
+    swipeDeleteFraction: Float = 0.6f
 ) {
     val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeftToDelete)
+    val swipeFractionNow by rememberUpdatedState(swipeDeleteFraction)
 
     val baseConfig = androidx.compose.ui.platform.LocalViewConfiguration.current
     val swipeConfig = remember(baseConfig) {
@@ -853,7 +856,7 @@ private fun SwipeableReminderCard(
             val widthPx = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx() }
             val stateHolder = remember { arrayOfNulls<SwipeToDismissBoxState>(1) }
             val dismissState = rememberSwipeToDismissBoxState(
-                positionalThreshold = { total -> total * REQUIRED_SWIPE_FRACTION },
+                positionalThreshold = { total -> total * swipeFractionNow },
                 confirmValueChange = { value ->
                     if (value == SwipeToDismissBoxValue.EndToStart) {
                         val offset = try {
@@ -861,7 +864,7 @@ private fun SwipeableReminderCard(
                         } catch (_: Exception) {
                             0f
                         }
-                        if (widthPx > 0f && kotlin.math.abs(offset) / widthPx >= REQUIRED_SWIPE_FRACTION - 0.03f) {
+                        if (widthPx > 0f && kotlin.math.abs(offset) / widthPx >= swipeFractionNow - 0.03f) {
                             currentOnSwipeLeft()
                         }
                     }
