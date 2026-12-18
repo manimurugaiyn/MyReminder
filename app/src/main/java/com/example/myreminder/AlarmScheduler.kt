@@ -90,6 +90,7 @@ object AlertPreferences {
     private const val KEY_GROUP_MODE = "reminder_group_mode"
     private const val KEY_SNOOZE_MINUTES = "snooze_minutes"
     private const val KEY_ESCALATION_MINUTES = "escalation_minutes"
+    private const val KEY_DISMISS_STOPS_ALL = "dismiss_stops_all_watch"
 
     val VIBRATION_LABELS = listOf(
         "Standard Pulse",
@@ -199,6 +200,14 @@ object AlertPreferences {
 
     fun setSnoozeMinutes(context: Context, minutes: Int) {
         prefs(context).edit().putInt(KEY_SNOOZE_MINUTES, minutes.coerceIn(5, 240)).apply()
+    }
+
+    /** When true, dismissing, snoozing or completing one alert stops the watch repeats of every alert. */
+    fun isDismissStopsAllWatchRepeats(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_DISMISS_STOPS_ALL, true)
+
+    fun setDismissStopsAllWatchRepeats(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DISMISS_STOPS_ALL, enabled).apply()
     }
 
     /** Minutes of no response before an alert is repeated as a Strong alert. 0 = off. */
@@ -336,6 +345,7 @@ object AlertPreferences {
             put(KEY_SWIPE_DELETE_PERCENT, getSwipeDeletePercent(context))
             put(KEY_SNOOZE_MINUTES, getSnoozeMinutes(context))
             put(KEY_ESCALATION_MINUTES, getEscalationMinutes(context))
+            put(KEY_DISMISS_STOPS_ALL, isDismissStopsAllWatchRepeats(context))
         }
     }
 
@@ -399,6 +409,9 @@ object AlertPreferences {
         }
         if (obj.has(KEY_SNOOZE_MINUTES)) {
             editor.putInt(KEY_SNOOZE_MINUTES, obj.optInt(KEY_SNOOZE_MINUTES, 10).coerceIn(5, 240))
+        }
+        if (obj.has(KEY_DISMISS_STOPS_ALL)) {
+            editor.putBoolean(KEY_DISMISS_STOPS_ALL, obj.optBoolean(KEY_DISMISS_STOPS_ALL, true))
         }
         if (obj.has(KEY_ESCALATION_MINUTES)) {
             editor.putInt(KEY_ESCALATION_MINUTES, obj.optInt(KEY_ESCALATION_MINUTES, 0).coerceIn(0, 120))
@@ -502,7 +515,7 @@ object AlarmScheduler {
     private var activePulseReminderId: Long = -1L
     private var pulseStartedAtMillis: Long = 0L
     @Volatile private var repostInProgress: Boolean = false
-    @Volatile private var lastPostAtMillis: Long = 0L
+    private val lastPostById = java.util.concurrent.ConcurrentHashMap<Long, Long>()
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private val watchPulseHandler = Handler(Looper.getMainLooper())
 
@@ -619,7 +632,7 @@ object AlarmScheduler {
      */
     fun isReminderNotificationPosted(context: Context, reminderId: Long): Boolean {
         if (repostInProgress) return true
-        if (System.currentTimeMillis() - lastPostAtMillis < 2_500L) return true
+        if (System.currentTimeMillis() - (lastPostById[reminderId] ?: 0L) < 2_500L) return true
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         return nm?.activeNotifications?.any { it.id == reminderId.toInt() } == true
     }
@@ -935,7 +948,7 @@ object AlarmScheduler {
                 true
             }
             if (!stillOnScreen) {
-                stopWatchPulse(context, reminder.id)
+                stopWatchPulse(context, reminder.id, "the notification was removed (for example swiped away)")
                 return
             }
         }
@@ -946,7 +959,7 @@ object AlarmScheduler {
             }
             nm.notify(notifId, builder.build())
         } finally {
-            lastPostAtMillis = System.currentTimeMillis()
+            lastPostById[reminder.id] = System.currentTimeMillis()
             repostInProgress = false
         }
 
@@ -956,9 +969,12 @@ object AlarmScheduler {
             }
             if (AlertPreferences.isWatchPulseEnabled(context)) {
                 if (!isPulseRepost) {
+                    beginPulseSession(context.applicationContext, reminder.id)
                     activePulseReminderId = reminder.id
                     pulseStartedAtMillis = System.currentTimeMillis()
                     scheduleWatchPulseHandlerTick(context.applicationContext, reminder.id)
+                } else {
+                    countPulseSent(context.applicationContext, reminder.id)
                 }
                 scheduleNextWatchPulseAlarm(context, reminder.id)
             }
@@ -971,20 +987,7 @@ object AlarmScheduler {
         watchPulseHandler.postDelayed(object : Runnable {
             override fun run() {
                 if (activePulseReminderId != reminderId) return
-                if (!AlertPreferences.isWatchPulseEnabled(appContext) || isDoNotDisturbActive(appContext)) {
-                    stopWatchPulse(appContext, reminderId)
-                    return
-                }
-                val elapsed = System.currentTimeMillis() - pulseStartedAtMillis
-                val durationSec = AlertPreferences.getWatchPulseDurationSec(appContext)
-                if (durationSec > 0 && elapsed >= durationSec * 1000L) {
-                    stopWatchPulse(appContext, reminderId)
-                    return
-                }
-                if (!isReminderNotificationPosted(appContext, reminderId)) {
-                    stopWatchPulse(appContext, reminderId)
-                    return
-                }
+                if (!shouldContinueWatchPulse(appContext, reminderId)) return
                 triggerWatchPulseVibration(appContext)
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
@@ -1019,6 +1022,7 @@ object AlarmScheduler {
 
     private fun scheduleNextWatchPulseAlarm(context: Context, reminderId: Long) {
         if (isDoNotDisturbActive(context) || !AlertPreferences.isWatchPulseEnabled(context)) return
+        if (pulsePrefs(context).getLong("start_$reminderId", 0L) == 0L) return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val nextPulseAt = System.currentTimeMillis() + AlertPreferences.getWatchPulseIntervalSec(context) * 1000L
         val pending = buildTriggerPendingIntent(context, reminderId, ACTION_WATCH_PULSE)
@@ -1033,7 +1037,75 @@ object AlarmScheduler {
         }
     }
 
-    private fun stopWatchPulse(context: Context, reminderId: Long) {
+    // ---- Watch repeat sessions: saved on disk so every repeat (even after the app process restarts)
+    // ---- obeys the time limit and stops when the alert is gone.
+
+    private fun pulsePrefs(context: Context) =
+        context.applicationContext.getSharedPreferences("myreminder_watch_pulse_state", Context.MODE_PRIVATE)
+
+    private fun pulseIds(context: Context): MutableSet<Long> =
+        (pulsePrefs(context).getString("ids", "") ?: "")
+            .split(',').mapNotNull { it.toLongOrNull() }.toMutableSet()
+
+    private fun savePulseIds(context: Context, ids: Set<Long>) {
+        pulsePrefs(context).edit().putString("ids", ids.joinToString(",")).apply()
+    }
+
+    /** Starts the one active repeat session for [reminderId] and ends any other. */
+    private fun beginPulseSession(context: Context, reminderId: Long) {
+        stopAllWatchPulses(context, "a newer alert took over")
+        pulsePrefs(context).edit()
+            .putLong("start_$reminderId", System.currentTimeMillis())
+            .putInt("count_$reminderId", 0)
+            .apply()
+        savePulseIds(context, setOf(reminderId))
+    }
+
+    private fun countPulseSent(context: Context, reminderId: Long) {
+        val prefs = pulsePrefs(context)
+        prefs.edit().putInt("count_$reminderId", prefs.getInt("count_$reminderId", 0) + 1).apply()
+    }
+
+    /** Ends every watch repeat session and cancels their alarms. */
+    fun stopAllWatchPulses(context: Context, reason: String) {
+        watchPulseHandler.removeCallbacksAndMessages(null)
+        activePulseReminderId = -1L
+        pulseStartedAtMillis = 0L
+        pulseIds(context).forEach { id -> stopWatchPulse(context, id, reason) }
+        pulsePrefs(context).edit().clear().apply()
+    }
+
+    /**
+     * Used by every repeat (the in-app timer and the alarm chain). Returns false, and ends the session,
+     * when the repeats must stop: turned off, Do Not Disturb, time limit reached, or the alert is gone.
+     */
+    fun shouldContinueWatchPulse(context: Context, reminderId: Long): Boolean {
+        if (!AlertPreferences.isWatchPulseEnabled(context)) {
+            stopWatchPulse(context, reminderId, "watch repeats are turned off")
+            return false
+        }
+        if (isDoNotDisturbActive(context)) {
+            stopWatchPulse(context, reminderId, "Do Not Disturb is on")
+            return false
+        }
+        val start = pulsePrefs(context).getLong("start_$reminderId", 0L)
+        if (start == 0L) {
+            stopWatchPulse(context, reminderId, "session already ended")
+            return false
+        }
+        val durationSec = AlertPreferences.getWatchPulseDurationSec(context)
+        if (durationSec > 0 && System.currentTimeMillis() - start >= durationSec * 1000L) {
+            stopWatchPulse(context, reminderId, "time limit reached")
+            return false
+        }
+        if (!isReminderNotificationPosted(context, reminderId)) {
+            stopWatchPulse(context, reminderId, "the notification is no longer shown")
+            return false
+        }
+        return true
+    }
+
+    private fun stopWatchPulse(context: Context, reminderId: Long, reason: String = "alert closed") {
         if (reminderId <= 0L || activePulseReminderId == reminderId) {
             watchPulseHandler.removeCallbacksAndMessages(null)
             activePulseReminderId = -1L
@@ -1042,6 +1114,15 @@ object AlarmScheduler {
         if (reminderId > 0L) {
             val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             am?.cancel(buildTriggerPendingIntent(context, reminderId, ACTION_WATCH_PULSE))
+            val prefs = pulsePrefs(context)
+            val sent = prefs.getInt("count_$reminderId", 0)
+            val ids = pulseIds(context)
+            val hadSession = ids.remove(reminderId) || prefs.getLong("start_$reminderId", 0L) != 0L
+            if (ids.size != pulseIds(context).size) savePulseIds(context, ids)
+            prefs.edit().remove("start_$reminderId").remove("count_$reminderId").apply()
+            if (hadSession && sent > 0) {
+                ReminderLog.appendNote(context, reminderId, "Watch repeats: $sent sent, stopped because $reason")
+            }
         }
     }
 
@@ -1138,7 +1219,14 @@ object AlarmScheduler {
     ) {
         watchdogHandler.removeCallbacksAndMessages(null)
         activeAlertReminderId = -1L
-        if (stopPulse) stopWatchPulse(context, reminderId)
+        if (stopPulse) {
+            val userClosedAlert = cancelNotification && reminderId > 0L
+            if (userClosedAlert && AlertPreferences.isDismissStopsAllWatchRepeats(context)) {
+                stopAllWatchPulses(context, "an alert was dismissed, snoozed or completed")
+            } else {
+                stopWatchPulse(context, reminderId, if (userClosedAlert) "the alert was dismissed, snoozed or completed" else "alert effects ended")
+            }
+        }
         try {
             activePlayer?.stop()
             activePlayer?.release()
@@ -1354,14 +1442,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 return
             }
             AlarmScheduler.ACTION_WATCH_PULSE -> {
-                if (!AlertPreferences.isWatchPulseEnabled(context) || AlarmScheduler.isDoNotDisturbActive(context)) {
-                    AlarmScheduler.stopAlertEffects(context, reminderId, cancelNotification = false)
-                    return
-                }
-                if (!AlarmScheduler.isReminderNotificationPosted(context, reminderId)) {
-                    AlarmScheduler.stopAlertEffects(context, reminderId, cancelNotification = false)
-                    return
-                }
+                if (!AlarmScheduler.shouldContinueWatchPulse(context, reminderId)) return
 
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
@@ -1708,6 +1789,18 @@ object ReminderLog {
                 outcomeAtMillis = System.currentTimeMillis(),
                 note = note
             )
+            writeAll(context, list)
+        }
+    }
+
+    /** Adds a line to the note of this reminder's latest log entry (whatever its outcome). */
+    fun appendNote(context: Context, reminderId: Long, text: String) {
+        synchronized(lock) {
+            val list = readAll(context)
+            val idx = list.indexOfLast { it.reminderId == reminderId }
+            if (idx < 0) return
+            val old = list[idx].note
+            list[idx] = list[idx].copy(note = if (old.isBlank()) text else "$old; $text")
             writeAll(context, list)
         }
     }

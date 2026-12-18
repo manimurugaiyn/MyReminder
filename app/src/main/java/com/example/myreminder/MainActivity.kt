@@ -338,6 +338,7 @@ fun MyReminderRoot(
     var showTemplatesDialog by remember { mutableStateOf(false) }
     var showRuleActivityDialog by remember { mutableStateOf(false) }
     var backupSettingsRefresh by remember { mutableIntStateOf(0) }
+    var dismissStopsAll by remember { mutableStateOf(AlertPreferences.isDismissStopsAllWatchRepeats(context)) }
     var snoozeMinutes by remember { mutableIntStateOf(AlertPreferences.getSnoozeMinutes(context)) }
     var escalationMinutes by remember { mutableIntStateOf(AlertPreferences.getEscalationMinutes(context)) }
     var showEmptyRecycleConfirm by remember { mutableStateOf(false) }
@@ -413,6 +414,7 @@ fun MyReminderRoot(
         watchIntervalText = watchPulseIntervalSec.toString()
         watchPulseDurationSec = AlertPreferences.getWatchPulseDurationSec(context)
         swipeDeletePercent = AlertPreferences.getSwipeDeletePercent(context)
+        dismissStopsAll = AlertPreferences.isDismissStopsAllWatchRepeats(context)
         snoozeMinutes = AlertPreferences.getSnoozeMinutes(context)
         escalationMinutes = AlertPreferences.getEscalationMinutes(context)
         selectedWidgetTheme = WidgetColorTheme.fromKey(AlertPreferences.getWidgetThemeKey(context))
@@ -1892,6 +1894,27 @@ fun MyReminderRoot(
 
                     if (watchPulseEnabled) {
                         item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("One dismissal stops all watch repeats", color = TextPrimary, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Dismissing, snoozing or completing any alert ends the repeats for every alert.",
+                                        fontSize = 12.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = dismissStopsAll,
+                                    onCheckedChange = {
+                                        dismissStopsAll = it
+                                        AlertPreferences.setDismissStopsAllWatchRepeats(context, it)
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text("Seconds between watch alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
                             Spacer(modifier = Modifier.height(6.dp))
                             val intervalValue = watchIntervalText.toIntOrNull()
@@ -2344,6 +2367,73 @@ fun MyReminderRoot(
         RuleActivityDialog(onDismiss = { showRuleActivityDialog = false })
     }
 
+    if (showVoiceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { closeVoiceSheet() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = CardWhite,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = null,
+                    tint = if (voiceFailed) TextSecondary else AccentBlue,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = voiceStatus,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp
+                )
+                if (voicePartialText.isNotBlank() && !voiceFailed) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = voicePartialText,
+                        color = TextSecondary,
+                        fontSize = 15.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { closeVoiceSheet() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                    Button(
+                        onClick = {
+                            if (voiceFailed) {
+                                beginListening()
+                            } else {
+                                try {
+                                    recognizerHolder[0]?.stopListening()
+                                } catch (_: Exception) {
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (voiceFailed) "Try again" else "Done")
+                    }
+                }
+                Spacer(modifier = Modifier.height(28.dp))
+            }
+        }
+    }
+
     if (showHelpDialog) {
         val helpSections = listOf(
             "Add reminders" to "Type in the bar at the bottom and add it. The icons next to the bar let you set a date and time, add a place, attach a photo, add a checklist, or use the microphone. For voice, say what you need and when, for example: Check jobs every 10 minutes. A panel slides up while it listens and saves the reminder when you stop talking.",
@@ -2351,7 +2441,7 @@ fun MyReminderRoot(
             "Sort and group" to "The sort icon at the top sets the order and how the list is grouped. Group by Day, Week, Month or Year puts a heading above each period, and reminders with no date or time are collected under No date or time at the end. Choose No grouping for the plain Past and Upcoming view. Grouping applies when sorted by Next reminder time.",
             "Categories" to "Tap the list icon or title at the top left. Add a category, rename it with the pencil icon, or delete it with the bin icon. Deleting a category keeps its reminders and moves them to My reminders, which cannot be deleted. Completed and Recycle are also opened from here.",
             "Alerts" to "Each reminder uses Light, Medium or Strong. Strong plays your ringtone, vibrates, and shows a full-screen alert with Complete, Snooze and Dismiss. The same Complete, Snooze and Dismiss buttons are on the notification. Choose the ringtone, vibration and snooze time (5 minutes to 1 hour) in Settings & sound. Repeat unanswered alerts brings an alert back as a Strong alert if you do not respond, after 5 to 30 minutes, up to 3 times. With Silent and No Vibration the phone stays quiet, and Do Not Disturb is respected.",
-            "Galaxy Watch" to "Turn on Remind on Watch in Settings & sound to keep re-alerting your watch. You set the seconds between alerts (3 to 300) and how long it continues, from 1 minute to until dismissed. Your phone notifications must be mirrored to the watch in the Galaxy Wearable app.",
+            "Galaxy Watch" to "Turn on Remind on Watch in Settings & sound to keep re-alerting your watch. You set the seconds between alerts (3 to 300) and how long it continues, from 1 minute to until dismissed. Only the newest alert repeats at a time, and with One dismissal stops all watch repeats on, dismissing, snoozing or completing any alert ends the repeats. The reminder log notes how many watch repeats were sent and why they stopped. Your phone notifications must be mirrored to the watch in the Galaxy Wearable app.",
             "Notification rules" to "Rules turn notifications from other apps into reminders automatically. Open Notification rules from the menu, add a rule, and choose the app and the words to match. Android must allow MyReminder to read notifications: Settings, Notifications, Device and app notifications. For an app installed outside the Play Store, first open App info, then the menu, then Allow restricted settings.",
             "Rule activity" to "Open Rule activity & test from the menu. Activity lists what each rule did with each notification: created a reminder, did not match, skipped because it fired recently, or an error. Test a rule lets you type a sample notification and see which rules would fire and what the reminder would be called, without creating anything.",
             "Templates" to "Open Templates from the menu. Save any active reminder as a template, then tap Use to add it again with its repeat, alert strength, category, place and time of day. A template with a time is scheduled for the next time that clock time comes round.",
