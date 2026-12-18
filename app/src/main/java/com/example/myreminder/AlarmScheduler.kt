@@ -823,6 +823,10 @@ object AlarmScheduler {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val dndActive = isDoNotDisturbActive(context)
 
+        if (dndActive && isPulseRepost) {
+            stopWatchPulse(context, reminder.id, "Do Not Disturb is on")
+            return
+        }
         if (dndActive && !isPulseRepost) {
             stopAlertEffects(context, reminder.id, cancelNotification = false, stopPulse = false)
         }
@@ -908,7 +912,7 @@ object AlarmScheduler {
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(reminder.title.ifBlank { "Reminder" })
             .setContentText(subtitle)
-            .setCategory(if (isPulseRepost) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(
                 when (strength) {
@@ -939,9 +943,9 @@ object AlarmScheduler {
             builder.setFullScreenIntent(fullScreenIntent, true)
         }
 
-        if (dndActive && !isPulseRepost) {
+        if (dndActive) {
             builder.setSilent(true)
-        } else if (isPulseRepost && !dndActive && AlertPreferences.getRingtoneUri(context) != null) {
+        } else if (isPulseRepost && AlertPreferences.getRingtoneUri(context) != null) {
             builder.setSilent(true)
         }
 
@@ -980,8 +984,8 @@ object AlarmScheduler {
         if (!dndActive && strength == AlertStrength.STRONG && !isPulseRepost) {
             startAlertEffects(context, reminder.id)
         }
-        // Watch repeats run even when the phone is in Do Not Disturb: the phone stays quiet, the watch alerts.
-        if (AlertPreferences.isWatchPulseEnabled(context)) {
+        // Do Not Disturb is respected: no watch repeats are started while it is on.
+        if (AlertPreferences.isWatchPulseEnabled(context) && !dndActive) {
             val appContext = context.applicationContext
             if (!isPulseRepost) {
                 beginPulseSession(appContext, reminder.id)
@@ -1101,6 +1105,10 @@ object AlarmScheduler {
     fun shouldContinueWatchPulse(context: Context, reminderId: Long, recheckDelayMs: Long = 0L): Boolean {
         if (!AlertPreferences.isWatchPulseEnabled(context)) {
             stopWatchPulse(context, reminderId, "watch repeats are turned off")
+            return false
+        }
+        if (isDoNotDisturbActive(context)) {
+            stopWatchPulse(context, reminderId, "Do Not Disturb is on")
             return false
         }
         val start = pulsePrefs(context).getLong("start_$reminderId", 0L)
