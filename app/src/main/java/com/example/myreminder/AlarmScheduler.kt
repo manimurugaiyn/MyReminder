@@ -668,7 +668,7 @@ object AlarmScheduler {
             rawTrigger
         }
         val now = System.currentTimeMillis()
-        if (triggerAt <= now - 30_000L) {
+        if (triggerAt <= now - 60_000L) {
             return
         }
 
@@ -823,8 +823,8 @@ object AlarmScheduler {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val dndActive = isDoNotDisturbActive(context)
 
-        if (dndActive) {
-            stopAlertEffects(context, reminder.id, cancelNotification = false)
+        if (dndActive && !isPulseRepost) {
+            stopAlertEffects(context, reminder.id, cancelNotification = false, stopPulse = false)
         }
 
         val strength = AlertStrength.fromName(reminder.alertStrength)
@@ -1098,7 +1098,7 @@ object AlarmScheduler {
      * Used by every repeat (the in-app timer and the alarm chain). Returns false, and ends the session,
      * when the repeats must stop: turned off, Do Not Disturb, time limit reached, or the alert is gone.
      */
-    fun shouldContinueWatchPulse(context: Context, reminderId: Long): Boolean {
+    fun shouldContinueWatchPulse(context: Context, reminderId: Long, recheckDelayMs: Long = 0L): Boolean {
         if (!AlertPreferences.isWatchPulseEnabled(context)) {
             stopWatchPulse(context, reminderId, "watch repeats are turned off")
             return false
@@ -1113,7 +1113,16 @@ object AlarmScheduler {
             stopWatchPulse(context, reminderId, "time limit reached")
             return false
         }
-        if (!isReminderNotificationPosted(context, reminderId)) {
+        var posted = isReminderNotificationPosted(context, reminderId)
+        if (!posted && recheckDelayMs > 0L) {
+            // The list of shown notifications can briefly lag right after a repost; look again before giving up.
+            try {
+                Thread.sleep(recheckDelayMs)
+            } catch (_: InterruptedException) {
+            }
+            posted = isReminderNotificationPosted(context, reminderId)
+        }
+        if (!posted) {
             stopWatchPulse(context, reminderId, "the notification is no longer shown")
             return false
         }
@@ -1144,7 +1153,7 @@ object AlarmScheduler {
 
     fun startAlertEffects(context: Context, reminderId: Long = -1L) {
         if (isDoNotDisturbActive(context)) {
-            stopAlertEffects(context, reminderId, cancelNotification = false)
+            stopAlertEffects(context, reminderId, cancelNotification = false, stopPulse = false)
             return
         }
         stopAlertEffects(context, -1L)
@@ -1209,7 +1218,7 @@ object AlarmScheduler {
             override fun run() {
                 if (activeAlertReminderId != reminderId) return
                 if (isDoNotDisturbActive(appContext)) {
-                    stopAlertEffects(appContext, reminderId, cancelNotification = false)
+                    stopAlertEffects(appContext, reminderId, cancelNotification = false, stopPulse = false)
                     return
                 }
                 val elapsed = System.currentTimeMillis() - startedAt
@@ -1219,7 +1228,7 @@ object AlarmScheduler {
                     return
                 }
                 if (!isReminderNotificationPosted(appContext, reminderId)) {
-                    stopAlertEffects(appContext, reminderId, cancelNotification = false)
+                    stopAlertEffects(appContext, reminderId, cancelNotification = false, stopPulse = false)
                     return
                 }
                 watchdogHandler.postDelayed(this, 2_000L)
@@ -1687,7 +1696,7 @@ class FullScreenAlertActivity : ComponentActivity() {
         // notification here: the alert must stay until the user dismisses or snoozes it.
         if (isFinishing) {
             val reminderId = intent.getLongExtra(AlarmScheduler.EXTRA_REMINDER_ID, -1L)
-            AlarmScheduler.stopAlertEffects(this, reminderId, cancelNotification = false)
+            AlarmScheduler.stopAlertEffects(this, reminderId, cancelNotification = false, stopPulse = false)
         }
     }
 }

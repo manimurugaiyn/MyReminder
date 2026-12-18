@@ -170,6 +170,7 @@ fun HomeScreen(
     onRestoreDeleted: (ReminderEntity) -> Unit,
     onDeleteForever: (ReminderEntity) -> Unit,
     onEmptyRecycleBinClick: () -> Unit,
+    onDeleteAllCompletedClick: () -> Unit = {},
     onQuickSave: (String, Long) -> Unit,
     onExpandToFullEditor: (String, Boolean, Boolean, Boolean, String?, Long) -> Unit,
     onVoiceInputClick: () -> Unit = {},
@@ -179,6 +180,7 @@ fun HomeScreen(
     onSoundVibrationSettingsClick: () -> Unit = {},
     onHelpClick: () -> Unit = {},
     onHealthCheckClick: () -> Unit = {},
+    onRuleActivityClick: () -> Unit = {},
     onAboutClick: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -462,6 +464,16 @@ fun HomeScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Rule activity") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.History, contentDescription = null, tint = AccentBlue)
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onRuleActivityClick()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Health check") },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = AccentBlue)
@@ -491,6 +503,19 @@ fun HomeScreen(
                                         onRestoreBackupClick()
                                     }
                                 )
+                                if (showCompleted && completedReminders.isNotEmpty()) {
+                                    HorizontalDivider(color = DividerGray)
+                                    DropdownMenuItem(
+                                        text = { Text("Delete all completed", color = PastTimeOrange) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = PastTimeOrange)
+                                        },
+                                        onClick = {
+                                            showOptionsMenu = false
+                                            onDeleteAllCompletedClick()
+                                        }
+                                    )
+                                }
                                 if (showRecycle && deletedReminders.isNotEmpty()) {
                                     HorizontalDivider(color = DividerGray)
                                     DropdownMenuItem(

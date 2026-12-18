@@ -95,7 +95,7 @@ class WatchAlertService : Service() {
         val started = System.currentTimeMillis()
         while (scope.isActive && System.currentTimeMillis() - started < MAX_RUN_MS) {
             delay(AlertPreferences.getWatchPulseIntervalSec(ctx) * 1000L)
-            if (!AlarmScheduler.shouldContinueWatchPulse(ctx, reminderId)) break
+            if (!AlarmScheduler.shouldContinueWatchPulse(ctx, reminderId, recheckDelayMs = 1500L)) break
             try {
                 val dao = ReminderDatabase.getInstance(ctx).reminderDao()
                 val reminder = dao.getReminderById(reminderId)

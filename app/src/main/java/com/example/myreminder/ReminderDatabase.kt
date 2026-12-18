@@ -70,6 +70,9 @@ interface ReminderDao {
     @Query("DELETE FROM reminders WHERE isDeleted = 1")
     suspend fun emptyRecycleBin()
 
+    @Query("DELETE FROM reminders WHERE isDeleted = 0 AND isCompleted = 1")
+    suspend fun deleteAllCompleted()
+
     @Query("DELETE FROM reminders WHERE isDeleted = 0 AND isCompleted = 1 AND completedAtMillis > 0 AND completedAtMillis < :cutoffMillis")
     suspend fun purgeOldCompletedReminders(cutoffMillis: Long)
 

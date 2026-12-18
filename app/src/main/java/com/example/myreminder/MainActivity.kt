@@ -351,11 +351,13 @@ fun MyReminderRoot(
     var importDuplicateIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showHealthDialog by remember { mutableStateOf(false) }
+    var showRuleActivityDialog by remember { mutableStateOf(false) }
     var backupSettingsRefresh by remember { mutableIntStateOf(0) }
     var dismissStopsAll by remember { mutableStateOf(AlertPreferences.isDismissStopsAllWatchRepeats(context)) }
     var snoozeMinutes by remember { mutableIntStateOf(AlertPreferences.getSnoozeMinutes(context)) }
     var escalationMinutes by remember { mutableIntStateOf(AlertPreferences.getEscalationMinutes(context)) }
     var showEmptyRecycleConfirm by remember { mutableStateOf(false) }
+    var showDeleteCompletedConfirm by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
@@ -1229,6 +1231,7 @@ fun MyReminderRoot(
                         ReminderWidgetProvider.notifyAllWidgets(context)
                     }
                 },
+                onDeleteAllCompletedClick = { showDeleteCompletedConfirm = true },
                 onEmptyRecycleBinClick = {
                     showEmptyRecycleConfirm = true
                 },
@@ -1286,6 +1289,7 @@ fun MyReminderRoot(
                     showHelpDialog = true
                 },
                 onHealthCheckClick = { showHealthDialog = true },
+                onRuleActivityClick = { showRuleActivityDialog = true },
                 onAboutClick = {
                     showAboutDialog = true
                 }
@@ -1570,6 +1574,34 @@ fun MyReminderRoot(
             },
             dismissButton = {
                 TextButton(onClick = { showImportDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showDeleteCompletedConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteCompletedConfirm = false },
+            containerColor = CardWhite,
+            title = { Text("Delete all completed?", color = TextPrimary) },
+            text = { Text("Permanently delete all ${completedReminders.size} completed reminders? This cannot be undone.", color = TextSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteCompletedConfirm = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) { dao.deleteAllCompleted() }
+                            ReminderWidgetProvider.notifyAllWidgets(context)
+                            Toast.makeText(context, "Completed reminders deleted", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Delete all", color = PastTimeOrange, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteCompletedConfirm = false }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }
@@ -2070,12 +2102,12 @@ fun MyReminderRoot(
                         SettingsCard("Cleanup") {
                             Text("Auto-Delete Completed Reminders", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
                             Spacer(modifier = Modifier.height(6.dp))
-                            val dayPresets = listOf(7, 14, 30, 90, 0)
+                            val dayPresetsCompleted = listOf(7, 14, 30, 90, 0)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                dayPresets.forEach { days ->
+                                dayPresetsCompleted.forEach { days ->
                                     val label = if (days == 0) "Never" else "${days}d"
                                     FilterChip(
                                         modifier = Modifier.weight(1f),
@@ -2091,12 +2123,12 @@ fun MyReminderRoot(
                             Spacer(modifier = Modifier.height(16.dp))
                             Text("Auto-Delete Recycle Items", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
                             Spacer(modifier = Modifier.height(6.dp))
-                            val dayPresets = listOf(7, 14, 30, 90, 0)
+                            val dayPresetsRecycle = listOf(7, 14, 30, 90, 0)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                dayPresets.forEach { days ->
+                                dayPresetsRecycle.forEach { days ->
                                     val label = if (days == 0) "Never" else "${days}d"
                                     FilterChip(
                                         modifier = Modifier.weight(1f),
@@ -2331,6 +2363,9 @@ fun MyReminderRoot(
     if (showHealthDialog) {
         HealthCheckDialog(onDismiss = { showHealthDialog = false })
     }
+    if (showRuleActivityDialog) {
+        RuleActivityDialog(onDismiss = { showRuleActivityDialog = false })
+    }
 
     if (showVoiceSheet) {
         ModalBottomSheet(
@@ -2408,6 +2443,7 @@ fun MyReminderRoot(
             "Alerts" to "Each reminder uses Light, Medium or Strong. Strong plays your ringtone, vibrates, and shows a full-screen alert with Complete, Snooze and Dismiss. The same Complete, Snooze and Dismiss buttons are on the notification. Choose the ringtone, vibration and snooze time (5 minutes to 1 hour) in Settings & sound. Repeat unanswered alerts brings an alert back as a Strong alert if you do not respond, after 5 to 30 minutes, up to 3 times. With Silent and No Vibration the phone stays quiet, and Do Not Disturb is respected.",
             "Galaxy Watch" to "Turn on Remind on Watch in Settings & sound to keep re-alerting your watch every few seconds until you dismiss the alert. While it repeats, a quiet Alerting your watch notice shows on the phone; this keeps the repeats running with the screen off, and it disappears when the alert is dismissed, snoozed, completed or reaches the time limit. You choose the seconds between alerts (3 to 300) and how long it continues, from 1 minute to until dismissed. Only the newest alert repeats at a time, and with One dismissal stops all watch repeats on, dismissing, snoozing or completing any alert ends the repeats. The phone stays silent when its ringtone is Silent and vibration is None. Your phone notifications must be mirrored to the watch in the Galaxy Wearable app.",
             "Notification rules" to "Rules turn notifications from other apps into reminders automatically. Open Notification rules from the menu, add a rule, and choose the app and the words to match. Android must allow MyReminder to read notifications: Settings, Notifications, Device and app notifications. For an app installed outside the Play Store, first open App info, then the menu, then Allow restricted settings.",
+            "Rule activity" to "Open Rule activity from the menu to see what each notification rule did with each notification: created a reminder, added to an existing one, did not match, or an error. Test a rule lets you type a sample notification and see which rules would fire without creating anything.",
             "Health check" to "Open Health check from the menu to see whether notifications, exact alarms, full-screen alerts, battery, notification access and automatic backup are set up for reliable alerts. Each problem has a button that opens the right settings screen, and the list updates when you come back.",
             "Import from screenshots" to "From the menu choose Import from screenshots and pick one or more images. Detected reminders are listed for you to confirm. A reminder that already exists with the same title, time and repeat is marked Already exists and left unselected, and is never added twice.",
             "Reminder log" to "In Settings & sound, View reminder log shows when each reminder triggered and what happened: Completed, Dismissed manually (with how it was dismissed), Snoozed, or No action taken. The top line summarises the last 7 days. Filter by outcome, or choose Rule runs to see what each notification rule did: which app and notification triggered it, whether it created a reminder or skipped it and why. A reminder created by a rule says so in its own entry. Export CSV saves everything as a spreadsheet file. Choose 7, 14, 30 or 90 days, or Never, to have old entries deleted automatically.",

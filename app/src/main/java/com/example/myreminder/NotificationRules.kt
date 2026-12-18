@@ -136,6 +136,38 @@ object NotificationRuleStore {
     }
 }
 
+/**
+ * Remembers which reminder a rule last created, and how many source alerts it has collected,
+ * so later alerts from the same rule are added to that reminder as notes instead of making duplicates.
+ */
+object RuleReminderLinks {
+    private const val PREFS = "myreminder_rule_links"
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun reminderId(context: Context, ruleId: String): Long = prefs(context).getLong("rid_$ruleId", 0L)
+
+    fun alertCount(context: Context, ruleId: String): Int = prefs(context).getInt("count_$ruleId", 0)
+
+    fun startNew(context: Context, ruleId: String, reminderId: Long) {
+        prefs(context).edit().putLong("rid_$ruleId", reminderId).putInt("count_$ruleId", 1).apply()
+    }
+
+    /** Counts one more source alert and returns its number. */
+    fun nextAlertNumber(context: Context, ruleId: String): Int {
+        val next = alertCount(context, ruleId) + 1
+        prefs(context).edit().putInt("count_$ruleId", next).apply()
+        return next
+    }
+
+    fun noteLine(number: Int, whenMillis: Long, appLabel: String, title: String, text: String): String {
+        val time = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(whenMillis))
+        val detail = listOf(title.trim(), text.trim().replace('\n', ' ')).filter { it.isNotEmpty() }.joinToString(" - ").take(140)
+        return "[#$number] $time - $appLabel: $detail"
+    }
+}
+
 object NotificationRuleEngine {
     const val CHANNEL_RULE_CREATED = "reminder_rule_created_v1"
 
@@ -280,10 +312,14 @@ object NotificationRuleEngine {
             placeName = resolvedAppName,
             categoryId = 1L,
             alertStrength = rule.alertStrength,
+            checklistJson = converters.checklistToJson(
+                listOf(ChecklistItem(text = RuleReminderLinks.noteLine(1, now, resolvedAppName, title, text)))
+            ),
             createdAtMillis = now,
             lastModifiedMillis = now
         )
         val newId = dao.insertReminder(entity)
+        RuleReminderLinks.startNew(context, rule.id, newId)
         val saved = entity.copy(id = newId)
         AlarmScheduler.scheduleReminder(context, saved)
         ReminderWidgetProvider.notifyAllWidgets(context)
@@ -376,6 +412,19 @@ object NotificationRuleEngine {
             size > 200
     }
 
+    private val recentTexts = HashMap<String, Long>()
+
+    /** Same app, same words, within 30 seconds: one real alert that the app posted twice. */
+    private fun isSameTextJustSeen(pkg: String, title: String, text: String, now: Long): Boolean {
+        val key = pkg + "|" + (title.trim() + "\u0000" + text.trim()).hashCode()
+        synchronized(recentTexts) {
+            val previous = recentTexts[key]
+            recentTexts[key] = now
+            if (recentTexts.size > 200) recentTexts.entries.removeAll { now - it.value > 60_000L }
+            return previous != null && now - previous < 30_000L
+        }
+    }
+
     private fun isUnchangedRepeat(key: String, title: String, text: String, now: Long): Boolean {
         if (key.isBlank()) return false
         val hash = (title.trim() + "\u0000" + text.trim()).hashCode()
@@ -429,45 +478,67 @@ object NotificationRuleEngine {
                     sourceInfo = sourceInfo
                 )
                 rule
+            } else if (isSameTextJustSeen(pkg, title, text, now)) {
+                RuleLog.record(
+                    context, rule.name, pkg, title, RuleLog.SKIPPED_DUPLICATE,
+                    "Matched, but the same text arrived a few seconds ago",
+                    sourceInfo = sourceInfo
+                )
+                rule
             } else {
-                val dedupeWindowMs = rule.dedupeMinutes.coerceAtLeast(1) * 60_000L
-                if (rule.lastTriggeredMillis > 0L && (now - rule.lastTriggeredMillis) < dedupeWindowMs) {
-                    RuleLog.record(
-                        context, rule.name, pkg, title, RuleLog.SKIPPED_DUPLICATE,
-                        "Matched, but the rule already fired within ${rule.dedupeMinutes} min",
-                        sourceInfo = sourceInfo
-                    )
-                    rule
-                } else {
-                    try {
+                try {
+                    val dao = ReminderDatabase.getInstance(context).reminderDao()
+                    val label = resolvedAppLabel.ifBlank { rule.appLabel }.ifBlank { pkg }
+                    val linkedId = RuleReminderLinks.reminderId(context, rule.id)
+                    val live = if (linkedId > 0L) dao.getReminderById(linkedId) else null
+                    if (live != null && !live.isDeleted && !live.isCompleted) {
+                        // An open reminder from this rule exists: add this alert to it as a numbered note.
+                        val number = RuleReminderLinks.nextAlertNumber(context, rule.id)
+                        val converters = Converters()
+                        val items = live.getChecklistItems() +
+                            ChecklistItem(text = RuleReminderLinks.noteLine(number, now, label, title, text))
+                        dao.updateReminder(
+                            live.copy(
+                                checklistJson = converters.checklistToJson(items),
+                                lastModifiedMillis = System.currentTimeMillis()
+                            )
+                        )
+                        ReminderWidgetProvider.notifyAllWidgets(context)
+                        RuleLog.record(
+                            context, rule.name, pkg, title, RuleLog.APPENDED,
+                            "Added as alert #$number to the open reminder \"${live.title}\"",
+                            reminderId = live.id,
+                            sourceInfo = sourceInfo
+                        )
+                    } else {
                         val newId = createReminderSuspend(
                             context = context,
                             rule = rule,
                             packageName = pkg,
-                            appLabel = resolvedAppLabel.ifBlank { rule.appLabel },
+                            appLabel = label,
                             title = title,
                             text = text,
                             now = now
                         )
                         RuleLog.record(
                             context, rule.name, pkg, title, RuleLog.CREATED,
-                            "Created: " + formatTitle(rule, resolvedAppLabel.ifBlank { rule.appLabel }, title, text),
+                            "Created: " + formatTitle(rule, label, title, text),
                             reminderId = newId,
                             sourceInfo = sourceInfo
                         )
-                        changed = true
-                        rule.copy(
-                            lastTriggeredMillis = now,
-                            triggerCount = rule.triggerCount + 1
-                        )
-                    } catch (e: Exception) {
-                        RuleLog.record(
-                            context, rule.name, pkg, title, RuleLog.ERROR,
-                            e.localizedMessage ?: "Could not create the reminder",
-                            sourceInfo = sourceInfo
-                        )
-                        rule
                     }
+                    changed = true
+                    rule.copy(
+                        lastTriggeredMillis = now,
+                        triggerCount = rule.triggerCount + 1
+                    )
+                } catch (e: Exception) {
+                    RuleLog.record(
+                        context, rule.name, pkg, title, RuleLog.ERROR,
+                        e.localizedMessage ?: "Could not create the reminder",
+                        sourceInfo = sourceInfo
+                    )
+                    rule
                 }
             }
         }
