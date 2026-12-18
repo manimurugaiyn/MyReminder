@@ -503,6 +503,12 @@ object AlarmScheduler {
     const val ACTION_ESCALATE = "com.example.myreminder.ACTION_ESCALATE"
     const val EXTRA_ESCALATION_COUNT = "extra_escalation_count"
     const val EXTRA_DISMISS_SOURCE = "extra_dismiss_source"
+
+    /** Watch repeats alternate between two notification ids so the watch sees each one as a new notification. */
+    const val ALT_NOTIFICATION_OFFSET = 0x40000000
+
+    fun reminderIdFromNotificationId(notificationId: Int): Long =
+        (if (notificationId >= ALT_NOTIFICATION_OFFSET) notificationId - ALT_NOTIFICATION_OFFSET else notificationId).toLong()
     private const val MAX_ESCALATIONS = 3
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
 
@@ -634,7 +640,8 @@ object AlarmScheduler {
         if (repostInProgress) return true
         if (System.currentTimeMillis() - (lastPostById[reminderId] ?: 0L) < 2_500L) return true
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        return nm?.activeNotifications?.any { it.id == reminderId.toInt() } == true
+        val baseId = reminderId.toInt()
+        return nm?.activeNotifications?.any { it.id == baseId || it.id == baseId + ALT_NOTIFICATION_OFFSET } == true
     }
 
     fun isDoNotDisturbActive(context: Context): Boolean {
@@ -901,7 +908,7 @@ object AlarmScheduler {
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(reminder.title.ifBlank { "Reminder" })
             .setContentText(subtitle)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setCategory(if (isPulseRepost) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(
                 when (strength) {
@@ -932,51 +939,62 @@ object AlarmScheduler {
             builder.setFullScreenIntent(fullScreenIntent, true)
         }
 
-        if (dndActive) {
+        if (dndActive && !isPulseRepost) {
             builder.setSilent(true)
-        } else if (isPulseRepost && AlertPreferences.getRingtoneUri(context) != null) {
+        } else if (isPulseRepost && !dndActive && AlertPreferences.getRingtoneUri(context) != null) {
             builder.setSilent(true)
         }
 
-        val notifId = reminder.id.toInt()
+        val baseId = reminder.id.toInt()
+        val altId = baseId + ALT_NOTIFICATION_OFFSET
+        val shownIds = try {
+            nm.activeNotifications.map { it.id }.toSet()
+        } catch (_: Exception) {
+            setOf(baseId)
+        }
+        val notifId: Int
+        val previousId: Int
         if (isPulseRepost) {
             // A repeat alert must never resurrect a notification the user already removed
-            // (for example by swiping it away on the watch while this repeat was being prepared).
-            val stillOnScreen = try {
-                nm.activeNotifications.any { it.id == notifId }
-            } catch (_: Exception) {
-                true
-            }
-            if (!stillOnScreen) {
-                stopWatchPulse(context, reminder.id, "the notification was removed (for example swiped away)")
+            // (for example by dismissing it on the watch while this repeat was being prepared).
+            if (baseId !in shownIds && altId !in shownIds) {
+                stopWatchPulse(context, reminder.id, "the notification was removed (for example dismissed on the watch)")
                 return
             }
+            // Each repeat uses the other id, so the watch treats it as a brand new notification.
+            notifId = if (baseId in shownIds) altId else baseId
+            previousId = if (baseId in shownIds) baseId else altId
+        } else {
+            notifId = baseId
+            previousId = altId
         }
         repostInProgress = true
         try {
-            if (isPulseRepost) {
-                nm.cancel(notifId)
-            }
             nm.notify(notifId, builder.build())
+            nm.cancel(previousId)
         } finally {
             lastPostById[reminder.id] = System.currentTimeMillis()
             repostInProgress = false
         }
 
-        if (!dndActive) {
-            if (strength == AlertStrength.STRONG && !isPulseRepost) {
-                startAlertEffects(context, reminder.id)
-            }
-            if (AlertPreferences.isWatchPulseEnabled(context)) {
-                if (!isPulseRepost) {
-                    beginPulseSession(context.applicationContext, reminder.id)
+        if (!dndActive && strength == AlertStrength.STRONG && !isPulseRepost) {
+            startAlertEffects(context, reminder.id)
+        }
+        // Watch repeats run even when the phone is in Do Not Disturb: the phone stays quiet, the watch alerts.
+        if (AlertPreferences.isWatchPulseEnabled(context)) {
+            val appContext = context.applicationContext
+            if (!isPulseRepost) {
+                beginPulseSession(appContext, reminder.id)
+                if (!WatchAlertService.start(appContext, reminder.id)) {
+                    // Android refused the service: fall back to the in-app timer and alarm.
                     activePulseReminderId = reminder.id
                     pulseStartedAtMillis = System.currentTimeMillis()
-                    scheduleWatchPulseHandlerTick(context.applicationContext, reminder.id)
-                } else {
-                    countPulseSent(context.applicationContext, reminder.id)
+                    scheduleWatchPulseHandlerTick(appContext, reminder.id)
+                    scheduleNextWatchPulseAlarm(appContext, reminder.id)
                 }
-                scheduleNextWatchPulseAlarm(context, reminder.id)
+            } else {
+                countPulseSent(appContext, reminder.id)
+                if (activePulseReminderId == reminder.id) scheduleNextWatchPulseAlarm(appContext, reminder.id)
             }
         }
     }
@@ -992,7 +1010,7 @@ object AlarmScheduler {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         val rem = ReminderDatabase.getInstance(appContext).reminderDao().getReminderById(reminderId)
-                        if (rem != null && !rem.isCompleted && !rem.isDeleted && !isDoNotDisturbActive(appContext)) {
+                        if (rem != null && !rem.isCompleted && !rem.isDeleted) {
                             postReminderNotification(appContext, rem, isPulseRepost = true)
                         }
                     } catch (_: Exception) {
@@ -1004,7 +1022,7 @@ object AlarmScheduler {
         }, firstDelayMs)
     }
 
-    private fun triggerWatchPulseVibration(context: Context) {
+    fun triggerWatchPulseVibration(context: Context) {
         if (isDoNotDisturbActive(context)) return
         // No Vibration selected: do not buzz the phone. The watch is alerted by the re-posted notification.
         val pattern = AlertPreferences.getVibrationPattern(context) ?: return
@@ -1053,7 +1071,7 @@ object AlarmScheduler {
 
     /** Starts the one active repeat session for [reminderId] and ends any other. */
     private fun beginPulseSession(context: Context, reminderId: Long) {
-        stopAllWatchPulses(context, "a newer alert took over")
+        stopAllWatchPulses(context, "a newer alert took over", stopService = false)
         pulsePrefs(context).edit()
             .putLong("start_$reminderId", System.currentTimeMillis())
             .putInt("count_$reminderId", 0)
@@ -1067,12 +1085,13 @@ object AlarmScheduler {
     }
 
     /** Ends every watch repeat session and cancels their alarms. */
-    fun stopAllWatchPulses(context: Context, reason: String) {
+    fun stopAllWatchPulses(context: Context, reason: String, stopService: Boolean = true) {
         watchPulseHandler.removeCallbacksAndMessages(null)
         activePulseReminderId = -1L
         pulseStartedAtMillis = 0L
         pulseIds(context).forEach { id -> stopWatchPulse(context, id, reason) }
         pulsePrefs(context).edit().clear().apply()
+        if (stopService) WatchAlertService.stop(context)
     }
 
     /**
@@ -1082,10 +1101,6 @@ object AlarmScheduler {
     fun shouldContinueWatchPulse(context: Context, reminderId: Long): Boolean {
         if (!AlertPreferences.isWatchPulseEnabled(context)) {
             stopWatchPulse(context, reminderId, "watch repeats are turned off")
-            return false
-        }
-        if (isDoNotDisturbActive(context)) {
-            stopWatchPulse(context, reminderId, "Do Not Disturb is on")
             return false
         }
         val start = pulsePrefs(context).getLong("start_$reminderId", 0L)
@@ -1123,6 +1138,7 @@ object AlarmScheduler {
             if (hadSession && sent > 0) {
                 ReminderLog.appendNote(context, reminderId, "Watch repeats: $sent sent, stopped because $reason")
             }
+            if (ids.isEmpty()) WatchAlertService.stop(context)
         }
     }
 
@@ -1242,6 +1258,7 @@ object AlarmScheduler {
         if (cancelNotification && reminderId > 0L) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(reminderId.toInt())
+            nm?.cancel(reminderId.toInt() + ALT_NOTIFICATION_OFFSET)
             cancelEscalation(context, reminderId)
         }
     }

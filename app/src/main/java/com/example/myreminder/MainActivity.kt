@@ -87,6 +87,22 @@ data class ImportCandidate(
     val repeatRule: RepeatRule
 )
 
+/** A rounded card with a heading, used to group the settings screen. */
+@Composable
+private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = CardWhite,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            Spacer(modifier = Modifier.height(10.dp))
+            content()
+        }
+    }
+}
+
 /** One line of the combined log: either a reminder alert or a notification-rule action. */
 private data class LogRow(
     val timeMillis: Long,
@@ -335,8 +351,6 @@ fun MyReminderRoot(
     var importDuplicateIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showHealthDialog by remember { mutableStateOf(false) }
-    var showTemplatesDialog by remember { mutableStateOf(false) }
-    var showRuleActivityDialog by remember { mutableStateOf(false) }
     var backupSettingsRefresh by remember { mutableIntStateOf(0) }
     var dismissStopsAll by remember { mutableStateOf(AlertPreferences.isDismissStopsAllWatchRepeats(context)) }
     var snoozeMinutes by remember { mutableIntStateOf(AlertPreferences.getSnoozeMinutes(context)) }
@@ -633,48 +647,6 @@ fun MyReminderRoot(
                 } catch (e: Exception) {
                     Toast.makeText(context, "Log export failed: ${e.localizedMessage ?: "error"}", Toast.LENGTH_LONG).show()
                 }
-            }
-        }
-    }
-
-    fun createFromTemplate(t: ReminderTemplates.Template) {
-        scope.launch {
-            val now = System.currentTimeMillis()
-            val trigger = if (t.isAllDay) {
-                java.util.Calendar.getInstance().apply {
-                    add(java.util.Calendar.DAY_OF_YEAR, 1)
-                    set(java.util.Calendar.HOUR_OF_DAY, 0)
-                    set(java.util.Calendar.MINUTE, 0)
-                    set(java.util.Calendar.SECOND, 0)
-                    set(java.util.Calendar.MILLISECOND, 0)
-                }.timeInMillis
-            } else {
-                ReminderTemplates.nextTriggerFor(t, now)
-            }
-            val entity = ReminderEntity(
-                title = t.title,
-                triggerTimeMillis = trigger,
-                isAllDay = t.isAllDay,
-                placeName = t.placeName,
-                categoryId = if (categories.any { it.id == t.categoryId }) t.categoryId else 1L,
-                alertStrength = t.alertStrength,
-                repeatRuleJson = t.repeatRuleJson,
-                checklistJson = t.checklistJson,
-                createdAtMillis = now,
-                lastModifiedMillis = now
-            )
-            try {
-                val newId = withContext(Dispatchers.IO) { dao.insertReminder(entity) }
-                val saved = entity.copy(id = newId)
-                if (saved.triggerTimeMillis != null) {
-                    AlarmScheduler.ensureChannels(context)
-                    AlarmScheduler.scheduleReminder(context, saved)
-                }
-                ReminderWidgetProvider.notifyAllWidgets(context)
-                homeRefreshKey++
-                Toast.makeText(context, "Added: ${t.title}", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                Toast.makeText(context, "Could not add: ${e.localizedMessage ?: "error"}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1314,8 +1286,6 @@ fun MyReminderRoot(
                     showHelpDialog = true
                 },
                 onHealthCheckClick = { showHealthDialog = true },
-                onTemplatesClick = { showTemplatesDialog = true },
-                onRuleActivityClick = { showRuleActivityDialog = true },
                 onAboutClick = {
                     showAboutDialog = true
                 }
@@ -1634,595 +1604,600 @@ fun MyReminderRoot(
     }
 
     if (showSettingsDialog) {
-        AlertDialog(
+        androidx.compose.ui.window.Dialog(
             onDismissRequest = {
                 AlertPreferences.stopTestAlert()
                 showSettingsDialog = false
             },
-            containerColor = CardWhite,
-            title = { Text("Reminder settings", color = TextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 480.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item {
-                        Text("Presets", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnClickOutside = false
+            )
+        ) {
+            Surface(modifier = Modifier.fillMaxSize(), color = BgGray) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Settings",
+                            color = TextPrimary,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                AlertPreferences.stopTestAlert()
+                                showSettingsDialog = false
+                            }
                         ) {
-                            Text("Show preset times", color = TextPrimary, fontSize = 15.sp)
-                            Switch(
-                                checked = showPresetTimes,
-                                onCheckedChange = { enabled ->
-                                    showPresetTimes = enabled
-                                    AlertPreferences.setShowPresetTimes(context, enabled)
-                                }
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Show preset places", color = TextPrimary, fontSize = 15.sp)
-                            Switch(
-                                checked = showPresetPlaces,
-                                onCheckedChange = { enabled ->
-                                    showPresetPlaces = enabled
-                                    AlertPreferences.setShowPresetPlaces(context, enabled)
-                                }
-                            )
+                            Text("Done", color = AccentBlue, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
                     }
-
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
                     item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Alert type", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AlertStrength.entries.forEach { strength ->
-                                FilterChip(
-                                    selected = defaultAlertStrength == strength,
-                                    onClick = {
-                                        defaultAlertStrength = strength
-                                        AlertPreferences.setDefaultAlertStrength(context, strength)
-                                    },
-                                    label = { Text(strength.label, fontSize = 13.sp) }
+                        SettingsCard("Quick add") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Show preset times", color = TextPrimary, fontSize = 15.sp)
+                                Switch(
+                                    checked = showPresetTimes,
+                                    onCheckedChange = { enabled ->
+                                        showPresetTimes = enabled
+                                        AlertPreferences.setShowPresetTimes(context, enabled)
+                                    }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Show preset places", color = TextPrimary, fontSize = 15.sp)
+                                Switch(
+                                    checked = showPresetPlaces,
+                                    onCheckedChange = { enabled ->
+                                        showPresetPlaces = enabled
+                                        AlertPreferences.setShowPresetPlaces(context, enabled)
+                                    }
                                 )
                             }
                         }
                     }
 
                     item {
-                        Text("Alert background", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-                        Text(
-                            "Choose an image or color for the background of your alerts.",
-                            fontSize = 12.sp,
-                            color = TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AlertBackgroundPreset.entries.forEach { preset ->
-                                val isSelected = alertBgImageUri == null && selectedAlertBgPreset == preset
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            Brush.verticalGradient(listOf(preset.startColor, preset.endColor))
-                                        )
-                                        .border(
-                                            width = if (isSelected) 2.5.dp else 1.dp,
-                                            color = if (isSelected) AccentBlue else DividerGray,
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .clickable {
-                                            alertBgImageUri = null
-                                            selectedAlertBgPreset = preset
-                                            AlertPreferences.setAlertBackgroundPreset(context, preset)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = preset.label,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Surface(
-                                color = BgGray,
-                                shape = RoundedCornerShape(10.dp),
-                                border = if (alertBgImageUri != null) {
-                                    androidx.compose.foundation.BorderStroke(2.dp, AccentBlue)
-                                } else null,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clickable {
-                                        alertBgPickerLauncher.launch(arrayOf("image/*"))
-                                    }
+                        SettingsCard("Alert style") {
+                            Text("Alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text("Alert type", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Image,
-                                        contentDescription = "Choose image",
-                                        tint = AccentBlue,
-                                        modifier = Modifier.size(20.dp)
+                                AlertStrength.entries.forEach { strength ->
+                                    FilterChip(
+                                        modifier = Modifier.weight(1f),
+                                        selected = defaultAlertStrength == strength,
+                                        onClick = {
+                                            defaultAlertStrength = strength
+                                            AlertPreferences.setDefaultAlertStrength(context, strength)
+                                        },
+                                        label = { Text(strength.label, fontSize = 13.sp) }
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    item {
-                        Surface(
-                            color = BgGray,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    TimePickerDialog(
-                                        context,
-                                        { _, hour, minute ->
-                                            AlertPreferences.setAllDayAlertTime(context, hour, minute)
-                                            allDayAlertTimeLabel = AlertPreferences.formatAllDayAlertTime(context)
-                                        },
-                                        AlertPreferences.getAllDayAlertHour(context),
-                                        AlertPreferences.getAllDayAlertMinute(context),
-                                        false
-                                    ).show()
-                                }
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = "Alert time for all-day reminders",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextPrimary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = allDayAlertTimeLabel,
-                                    fontSize = 13.sp,
-                                    color = AccentBlue
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Alarm Ringtone", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Surface(
-                            color = BgGray,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val currentUri = AlertPreferences.getRingtoneUri(context)
-                                    val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                                        putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
-                                        putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Select Reminder Ringtone")
-                                        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, currentUri)
-                                        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                                        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
-                                    }
-                                    ringtonePickerLauncher.launch(intent)
-                                }
-                        ) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text("Alert background", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                            Text(
+                                "Choose an image or color for the background of your alerts.",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
                             Row(
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = AccentBlue)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(ringtoneTitle, color = TextPrimary, modifier = Modifier.weight(1f))
-                                Text("Change", color = AccentBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                AlertBackgroundPreset.entries.forEach { preset ->
+                                    val isSelected = alertBgImageUri == null && selectedAlertBgPreset == preset
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                Brush.verticalGradient(listOf(preset.startColor, preset.endColor))
+                                            )
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) AccentBlue else DividerGray,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                alertBgImageUri = null
+                                                selectedAlertBgPreset = preset
+                                                AlertPreferences.setAlertBackgroundPreset(context, preset)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = preset.label,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    color = BgGray,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = if (alertBgImageUri != null) {
+                                        androidx.compose.foundation.BorderStroke(2.dp, AccentBlue)
+                                    } else null,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clickable {
+                                            alertBgPickerLauncher.launch(arrayOf("image/*"))
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Image,
+                                            contentDescription = "Choose image",
+                                            tint = AccentBlue,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
-
-                    item {
-                        Text("Vibration Pattern", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        AlertPreferences.VIBRATION_LABELS.forEachIndexed { idx, label ->
-                            Row(
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Surface(
+                                color = BgGray,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        selectedVibrationIndex = idx
-                                        AlertPreferences.setVibrationIndex(context, idx)
+                                        TimePickerDialog(
+                                            context,
+                                            { _, hour, minute ->
+                                                AlertPreferences.setAllDayAlertTime(context, hour, minute)
+                                                allDayAlertTimeLabel = AlertPreferences.formatAllDayAlertTime(context)
+                                            },
+                                            AlertPreferences.getAllDayAlertHour(context),
+                                            AlertPreferences.getAllDayAlertMinute(context),
+                                            false
+                                        ).show()
                                     }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                RadioButton(
-                                    selected = selectedVibrationIndex == idx,
-                                    onClick = {
-                                        selectedVibrationIndex = idx
-                                        AlertPreferences.setVibrationIndex(context, idx)
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = "Alert time for all-day reminders",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = allDayAlertTimeLabel,
+                                        fontSize = 13.sp,
+                                        color = AccentBlue
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text("Alarm Ringtone", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Surface(
+                                color = BgGray,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val currentUri = AlertPreferences.getRingtoneUri(context)
+                                        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Select Reminder Ringtone")
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, currentUri)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+                                        }
+                                        ringtonePickerLauncher.launch(intent)
                                     }
-                                )
-                                Text(label, color = TextPrimary, fontSize = 14.sp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = AccentBlue)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(ringtoneTitle, color = TextPrimary, modifier = Modifier.weight(1f))
+                                    Text("Change", color = AccentBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text("Vibration Pattern", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            AlertPreferences.VIBRATION_LABELS.forEachIndexed { idx, label ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedVibrationIndex = idx
+                                            AlertPreferences.setVibrationIndex(context, idx)
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = selectedVibrationIndex == idx,
+                                        onClick = {
+                                            selectedVibrationIndex = idx
+                                            AlertPreferences.setVibrationIndex(context, idx)
+                                        }
+                                    )
+                                    Text(label, color = TextPrimary, fontSize = 14.sp)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            OutlinedButton(
+                                onClick = { AlertPreferences.playTestAlert(context) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Test Ringtone & Vibration (3s)", color = AccentBlue)
                             }
                         }
                     }
 
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Remind every ${watchPulseIntervalSec}s on Watch", color = TextPrimary, fontWeight = FontWeight.Medium)
-                                Text(
-                                    if (watchPulseDurationSec == 0) "Re-alert Galaxy Watch until dismissed"
-                                    else "Re-alert Galaxy Watch for up to ${watchPulseDurationSec / 60} min or until dismissed",
-                                    fontSize = 12.sp,
-                                    color = TextSecondary
-                                )
-                            }
-                            Switch(
-                                checked = watchPulseEnabled,
-                                onCheckedChange = { enabled ->
-                                    watchPulseEnabled = enabled
-                                    AlertPreferences.setWatchPulseEnabled(context, enabled)
-                                }
-                            )
-                        }
-                    }
-
-                    if (watchPulseEnabled) {
-                        item {
+                        SettingsCard("Galaxy Watch") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("One dismissal stops all watch repeats", color = TextPrimary, fontWeight = FontWeight.Medium)
+                                    Text("Remind every ${watchPulseIntervalSec}s on Watch", color = TextPrimary, fontWeight = FontWeight.Medium)
                                     Text(
-                                        "Dismissing, snoozing or completing any alert ends the repeats for every alert.",
+                                        if (watchPulseDurationSec == 0) "Re-alert Galaxy Watch until dismissed"
+                                        else "Re-alert Galaxy Watch for up to ${watchPulseDurationSec / 60} min or until dismissed",
                                         fontSize = 12.sp,
                                         color = TextSecondary
                                     )
                                 }
                                 Switch(
-                                    checked = dismissStopsAll,
-                                    onCheckedChange = {
-                                        dismissStopsAll = it
-                                        AlertPreferences.setDismissStopsAllWatchRepeats(context, it)
+                                    checked = watchPulseEnabled,
+                                    onCheckedChange = { enabled ->
+                                        watchPulseEnabled = enabled
+                                        AlertPreferences.setWatchPulseEnabled(context, enabled)
                                     }
                                 )
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text("Seconds between watch alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            val intervalValue = watchIntervalText.toIntOrNull()
-                            OutlinedTextField(
-                                value = watchIntervalText,
-                                onValueChange = { raw ->
-                                    val digits = raw.filter { it.isDigit() }.take(3)
-                                    watchIntervalText = digits
-                                    val parsed = digits.toIntOrNull()
-                                    if (parsed != null && parsed in 3..300) {
-                                        watchPulseIntervalSec = parsed
-                                        AlertPreferences.setWatchPulseIntervalSec(context, parsed)
+                            Spacer(modifier = Modifier.height(16.dp))
+                            if (watchPulseEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("One dismissal stops all watch repeats", color = TextPrimary, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            "Dismissing, snoozing or completing any alert ends the repeats for every alert.",
+                                            fontSize = 12.sp,
+                                            color = TextSecondary
+                                        )
                                     }
-                                },
-                                singleLine = true,
-                                isError = intervalValue == null || intervalValue !in 3..300,
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                                ),
-                                supportingText = { Text("Enter 3 to 300 seconds", fontSize = 12.sp) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("Keep re-alerting the watch for", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                                    Switch(
+                                        checked = dismissStopsAll,
+                                        onCheckedChange = {
+                                            dismissStopsAll = it
+                                            AlertPreferences.setDismissStopsAllWatchRepeats(context, it)
+                                        }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text("Seconds between watch alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val intervalValue = watchIntervalText.toIntOrNull()
+                                OutlinedTextField(
+                                    value = watchIntervalText,
+                                    onValueChange = { raw ->
+                                        val digits = raw.filter { it.isDigit() }.take(3)
+                                        watchIntervalText = digits
+                                        val parsed = digits.toIntOrNull()
+                                        if (parsed != null && parsed in 3..300) {
+                                            watchPulseIntervalSec = parsed
+                                            AlertPreferences.setWatchPulseIntervalSec(context, parsed)
+                                        }
+                                    },
+                                    singleLine = true,
+                                    isError = intervalValue == null || intervalValue !in 3..300,
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                                    ),
+                                    supportingText = { Text("Enter 3 to 300 seconds", fontSize = 12.sp) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("Keep re-alerting the watch for", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val durationPresets = listOf(60 to "1 min", 120 to "2 min", 300 to "5 min", 600 to "10 min")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    durationPresets.forEach { (seconds, label) ->
+                                        FilterChip(
+                                            modifier = Modifier.weight(1f),
+                                            selected = watchPulseDurationSec == seconds,
+                                            onClick = {
+                                                watchPulseDurationSec = seconds
+                                                AlertPreferences.setWatchPulseDurationSec(context, seconds)
+                                            },
+                                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
+                                FilterChip(
+                                    selected = watchPulseDurationSec == 0,
+                                    onClick = {
+                                        watchPulseDurationSec = 0
+                                        AlertPreferences.setWatchPulseDurationSec(context, 0)
+                                    },
+                                    label = { Text("Until dismissed", fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsCard("Snooze and repeat") {
+                            Text("Snooze time", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
                             Spacer(modifier = Modifier.height(6.dp))
-                            val durationPresets = listOf(60 to "1 min", 120 to "2 min", 300 to "5 min", 600 to "10 min")
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m", 60 to "1h").forEach { (minutes, label) ->
+                                    FilterChip(
+                                        modifier = Modifier.weight(1f),
+                                        selected = snoozeMinutes == minutes,
+                                        onClick = {
+                                            snoozeMinutes = minutes
+                                            AlertPreferences.setSnoozeMinutes(context, minutes)
+                                        },
+                                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Repeat unanswered alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                "If you do not respond, the alert comes back as a Strong alert after this time, up to 3 times.",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0 to "Off", 5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m").forEach { (minutes, label) ->
+                                    FilterChip(
+                                        modifier = Modifier.weight(1f),
+                                        selected = escalationMinutes == minutes,
+                                        onClick = {
+                                            escalationMinutes = minutes
+                                            AlertPreferences.setEscalationMinutes(context, minutes)
+                                        },
+                                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsCard("Swiping") {
+                            Text("Swipe left to delete", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                "Swipe distance needed: ${swipeDeletePercent}% of the card width. Lower is easier. Deleted reminders go to Recycle.",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                            Slider(
+                                value = swipeDeletePercent.toFloat(),
+                                onValueChange = { swipeDeletePercent = Math.round(it / 5f) * 5 },
+                                onValueChangeFinished = {
+                                    AlertPreferences.setSwipeDeletePercent(context, swipeDeletePercent)
+                                },
+                                valueRange = 20f..90f,
+                                steps = 13
+                            )
+                        }
+                    }
+
+                    item {
+                        SettingsCard("Appearance") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                WidgetColorTheme.entries.forEach { theme ->
+                                    val isSelected = selectedWidgetTheme == theme
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(theme.headerColorInt))
+                                            .border(
+                                                width = if (isSelected) 3.dp else 1.dp,
+                                                color = if (isSelected) TextPrimary else DividerGray,
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                selectedWidgetTheme = theme
+                                                AlertPreferences.setWidgetThemeKey(context, theme.key())
+                                                ReminderWidgetProvider.notifyAllWidgets(context)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = theme.label,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsCard("Cleanup") {
+                            Text("Auto-Delete Completed Reminders", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val dayPresets = listOf(7, 14, 30, 90, 0)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                durationPresets.forEach { (seconds, label) ->
+                                dayPresets.forEach { days ->
+                                    val label = if (days == 0) "Never" else "${days}d"
                                     FilterChip(
-                                        selected = watchPulseDurationSec == seconds,
+                                        modifier = Modifier.weight(1f),
+                                        selected = completedRetentionDays == days,
                                         onClick = {
-                                            watchPulseDurationSec = seconds
-                                            AlertPreferences.setWatchPulseDurationSec(context, seconds)
+                                            completedRetentionDays = days
+                                            AlertPreferences.setCompletedRetentionDays(context, days)
                                         },
-                                        label = { Text(label, fontSize = 12.sp) }
+                                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                     )
                                 }
                             }
-                            FilterChip(
-                                selected = watchPulseDurationSec == 0,
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text("Auto-Delete Recycle Items", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val dayPresets = listOf(7, 14, 30, 90, 0)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                dayPresets.forEach { days ->
+                                    val label = if (days == 0) "Never" else "${days}d"
+                                    FilterChip(
+                                        modifier = Modifier.weight(1f),
+                                        selected = recycleRetentionDays == days,
+                                        onClick = {
+                                            recycleRetentionDays = days
+                                            AlertPreferences.setRecycleRetentionDays(context, days)
+                                        },
+                                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text("Duplicates", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                "Finds reminders with exactly the same title, time, repeat and settings and moves the extra copies to Recycle. One copy is always kept.",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
                                 onClick = {
-                                    watchPulseDurationSec = 0
-                                    AlertPreferences.setWatchPulseDurationSec(context, 0)
+                                    scope.launch {
+                                        val removed = withContext(Dispatchers.IO) {
+                                            val seen = mutableSetOf<String>()
+                                            var count = 0
+                                            val stamp = System.currentTimeMillis()
+                                            (activeReminders + completedReminders)
+                                                .sortedWith(compareBy({ it.isCompleted }, { it.id }))
+                                                .forEach { r ->
+                                                    if (!seen.add(configKey(r))) {
+                                                        AlarmScheduler.cancelReminder(context, r.id)
+                                                        dao.updateReminder(
+                                                            r.copy(isDeleted = true, deletedAtMillis = stamp, lastModifiedMillis = stamp)
+                                                        )
+                                                        count++
+                                                    }
+                                                }
+                                            count
+                                        }
+                                        ReminderWidgetProvider.notifyAllWidgets(context)
+                                        Toast.makeText(
+                                            context,
+                                            if (removed == 0) "No duplicate reminders found" else "Moved $removed duplicate reminders to Recycle",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
                                 },
-                                label = { Text("Until dismissed", fontSize = 12.sp) }
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Remove duplicate reminders", color = AccentBlue)
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsCard("Backup") {
+                            AutoBackupSettings(
+                                refreshKey = backupSettingsRefresh,
+                                onPickFolder = { pickBackupFolderLauncher.launch(null) }
                             )
                         }
                     }
 
                     item {
-                        OutlinedButton(
-                            onClick = { AlertPreferences.playTestAlert(context) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Test Ringtone & Vibration (3s)", color = AccentBlue)
-                        }
-                    }
-
-                    item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Widget Accent Color", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            WidgetColorTheme.entries.forEach { theme ->
-                                val isSelected = selectedWidgetTheme == theme
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(theme.headerColorInt))
-                                        .border(
-                                            width = if (isSelected) 3.dp else 1.dp,
-                                            color = if (isSelected) TextPrimary else DividerGray,
-                                            shape = CircleShape
-                                        )
-                                        .clickable {
-                                            selectedWidgetTheme = theme
-                                            AlertPreferences.setWidgetThemeKey(context, theme.key())
-                                            ReminderWidgetProvider.notifyAllWidgets(context)
+                        SettingsCard("Reminder log") {
+                            Text("Reminder Log (auto-delete)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val logDayPresets = listOf(7, 14, 30, 90, 0)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                logDayPresets.forEach { days ->
+                                    val label = if (days == 0) "Never" else "${days}d"
+                                    FilterChip(
+                                        modifier = Modifier.weight(1f),
+                                        selected = logRetentionDays == days,
+                                        onClick = {
+                                            logRetentionDays = days
+                                            AlertPreferences.setLogRetentionDays(context, days)
+                                            ReminderLog.purgeOld(context)
                                         },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = theme.label,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                    )
                                 }
                             }
-                        }
-                    }
-
-                    item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Auto-Delete Completed Reminders", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val dayPresets = listOf(7, 14, 30, 90, 0)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            dayPresets.forEach { days ->
-                                val label = if (days == 0) "Never" else "${days}d"
-                                FilterChip(
-                                    selected = completedRetentionDays == days,
-                                    onClick = {
-                                        completedRetentionDays = days
-                                        AlertPreferences.setCompletedRetentionDays(context, days)
-                                    },
-                                    label = { Text(label, fontSize = 12.sp) }
-                                )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { showLogDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("View reminder log", color = AccentBlue)
                             }
                         }
                     }
-
-                    item {
-                        Text("Auto-Delete Recycle Items", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val dayPresets = listOf(7, 14, 30, 90, 0)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            dayPresets.forEach { days ->
-                                val label = if (days == 0) "Never" else "${days}d"
-                                FilterChip(
-                                    selected = recycleRetentionDays == days,
-                                    onClick = {
-                                        recycleRetentionDays = days
-                                        AlertPreferences.setRecycleRetentionDays(context, days)
-                                    },
-                                    label = { Text(label, fontSize = 12.sp) }
-                                )
-                            }
-                        }
                     }
-
-                    item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Swipe left to delete", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            "Swipe distance needed: ${swipeDeletePercent}% of the card width. Lower is easier. Deleted reminders go to Recycle.",
-                            fontSize = 12.sp,
-                            color = TextSecondary
-                        )
-                        Slider(
-                            value = swipeDeletePercent.toFloat(),
-                            onValueChange = { swipeDeletePercent = Math.round(it / 5f) * 5 },
-                            onValueChangeFinished = {
-                                AlertPreferences.setSwipeDeletePercent(context, swipeDeletePercent)
-                            },
-                            valueRange = 20f..90f,
-                            steps = 13
-                        )
-                    }
-
-                    item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Snooze time", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m", 60 to "1h").forEach { (minutes, label) ->
-                                FilterChip(
-                                    selected = snoozeMinutes == minutes,
-                                    onClick = {
-                                        snoozeMinutes = minutes
-                                        AlertPreferences.setSnoozeMinutes(context, minutes)
-                                    },
-                                    label = { Text(label, fontSize = 12.sp) }
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text("Repeat unanswered alerts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            "If you do not respond, the alert comes back as a Strong alert after this time, up to 3 times.",
-                            fontSize = 12.sp,
-                            color = TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(0 to "Off", 5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m").forEach { (minutes, label) ->
-                                FilterChip(
-                                    selected = escalationMinutes == minutes,
-                                    onClick = {
-                                        escalationMinutes = minutes
-                                        AlertPreferences.setEscalationMinutes(context, minutes)
-                                    },
-                                    label = { Text(label, fontSize = 12.sp) }
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        AutoBackupSettings(
-                            refreshKey = backupSettingsRefresh,
-                            onPickFolder = { pickBackupFolderLauncher.launch(null) }
-                        )
-                    }
-
-                    item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Duplicates", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            "Finds reminders with exactly the same title, time, repeat and settings and moves the extra copies to Recycle. One copy is always kept.",
-                            fontSize = 12.sp,
-                            color = TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    val removed = withContext(Dispatchers.IO) {
-                                        val seen = mutableSetOf<String>()
-                                        var count = 0
-                                        val stamp = System.currentTimeMillis()
-                                        (activeReminders + completedReminders)
-                                            .sortedWith(compareBy({ it.isCompleted }, { it.id }))
-                                            .forEach { r ->
-                                                if (!seen.add(configKey(r))) {
-                                                    AlarmScheduler.cancelReminder(context, r.id)
-                                                    dao.updateReminder(
-                                                        r.copy(isDeleted = true, deletedAtMillis = stamp, lastModifiedMillis = stamp)
-                                                    )
-                                                    count++
-                                                }
-                                            }
-                                        count
-                                    }
-                                    ReminderWidgetProvider.notifyAllWidgets(context)
-                                    Toast.makeText(
-                                        context,
-                                        if (removed == 0) "No duplicate reminders found" else "Moved $removed duplicate reminders to Recycle",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Remove duplicate reminders", color = AccentBlue)
-                        }
-                    }
-
-                    item {
-                        HorizontalDivider(color = DividerGray)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Reminder Log (auto-delete)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentBlue)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val logDayPresets = listOf(7, 14, 30, 90, 0)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            logDayPresets.forEach { days ->
-                                val label = if (days == 0) "Never" else "${days}d"
-                                FilterChip(
-                                    selected = logRetentionDays == days,
-                                    onClick = {
-                                        logRetentionDays = days
-                                        AlertPreferences.setLogRetentionDays(context, days)
-                                        ReminderLog.purgeOld(context)
-                                    },
-                                    label = { Text(label, fontSize = 12.sp) }
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = { showLogDialog = true },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("View reminder log", color = AccentBlue)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        AlertPreferences.stopTestAlert()
-                        showSettingsDialog = false
-                    }
-                ) {
-                    Text("Done", color = AccentBlue, fontWeight = FontWeight.Bold)
                 }
             }
-        )
+        }
     }
 
     if (showLogDialog) {
@@ -2356,16 +2331,6 @@ fun MyReminderRoot(
     if (showHealthDialog) {
         HealthCheckDialog(onDismiss = { showHealthDialog = false })
     }
-    if (showTemplatesDialog) {
-        TemplatesDialog(
-            activeReminders = activeReminders,
-            onUseTemplate = { createFromTemplate(it) },
-            onDismiss = { showTemplatesDialog = false }
-        )
-    }
-    if (showRuleActivityDialog) {
-        RuleActivityDialog(onDismiss = { showRuleActivityDialog = false })
-    }
 
     if (showVoiceSheet) {
         ModalBottomSheet(
@@ -2441,10 +2406,8 @@ fun MyReminderRoot(
             "Sort and group" to "The sort icon at the top sets the order and how the list is grouped. Group by Day, Week, Month or Year puts a heading above each period, and reminders with no date or time are collected under No date or time at the end. Choose No grouping for the plain Past and Upcoming view. Grouping applies when sorted by Next reminder time.",
             "Categories" to "Tap the list icon or title at the top left. Add a category, rename it with the pencil icon, or delete it with the bin icon. Deleting a category keeps its reminders and moves them to My reminders, which cannot be deleted. Completed and Recycle are also opened from here.",
             "Alerts" to "Each reminder uses Light, Medium or Strong. Strong plays your ringtone, vibrates, and shows a full-screen alert with Complete, Snooze and Dismiss. The same Complete, Snooze and Dismiss buttons are on the notification. Choose the ringtone, vibration and snooze time (5 minutes to 1 hour) in Settings & sound. Repeat unanswered alerts brings an alert back as a Strong alert if you do not respond, after 5 to 30 minutes, up to 3 times. With Silent and No Vibration the phone stays quiet, and Do Not Disturb is respected.",
-            "Galaxy Watch" to "Turn on Remind on Watch in Settings & sound to keep re-alerting your watch. You set the seconds between alerts (3 to 300) and how long it continues, from 1 minute to until dismissed. Only the newest alert repeats at a time, and with One dismissal stops all watch repeats on, dismissing, snoozing or completing any alert ends the repeats. The reminder log notes how many watch repeats were sent and why they stopped. Your phone notifications must be mirrored to the watch in the Galaxy Wearable app.",
+            "Galaxy Watch" to "Turn on Remind on Watch in Settings & sound to keep re-alerting your watch every few seconds until you dismiss the alert. While it repeats, a quiet Alerting your watch notice shows on the phone; this keeps the repeats running with the screen off, and it disappears when the alert is dismissed, snoozed, completed or reaches the time limit. You choose the seconds between alerts (3 to 300) and how long it continues, from 1 minute to until dismissed. Only the newest alert repeats at a time, and with One dismissal stops all watch repeats on, dismissing, snoozing or completing any alert ends the repeats. The phone stays silent when its ringtone is Silent and vibration is None. Your phone notifications must be mirrored to the watch in the Galaxy Wearable app.",
             "Notification rules" to "Rules turn notifications from other apps into reminders automatically. Open Notification rules from the menu, add a rule, and choose the app and the words to match. Android must allow MyReminder to read notifications: Settings, Notifications, Device and app notifications. For an app installed outside the Play Store, first open App info, then the menu, then Allow restricted settings.",
-            "Rule activity" to "Open Rule activity & test from the menu. Activity lists what each rule did with each notification: created a reminder, did not match, skipped because it fired recently, or an error. Test a rule lets you type a sample notification and see which rules would fire and what the reminder would be called, without creating anything.",
-            "Templates" to "Open Templates from the menu. Save any active reminder as a template, then tap Use to add it again with its repeat, alert strength, category, place and time of day. A template with a time is scheduled for the next time that clock time comes round.",
             "Health check" to "Open Health check from the menu to see whether notifications, exact alarms, full-screen alerts, battery, notification access and automatic backup are set up for reliable alerts. Each problem has a button that opens the right settings screen, and the list updates when you come back.",
             "Import from screenshots" to "From the menu choose Import from screenshots and pick one or more images. Detected reminders are listed for you to confirm. A reminder that already exists with the same title, time and repeat is marked Already exists and left unselected, and is never added twice.",
             "Reminder log" to "In Settings & sound, View reminder log shows when each reminder triggered and what happened: Completed, Dismissed manually (with how it was dismissed), Snoozed, or No action taken. The top line summarises the last 7 days. Filter by outcome, or choose Rule runs to see what each notification rule did: which app and notification triggered it, whether it created a reminder or skipped it and why. A reminder created by a rule says so in its own entry. Export CSV saves everything as a spreadsheet file. Choose 7, 14, 30 or 90 days, or Never, to have old entries deleted automatically.",

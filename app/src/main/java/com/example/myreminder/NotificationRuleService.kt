@@ -39,7 +39,11 @@ class NotificationRuleService : NotificationListenerService() {
             reason == NotificationListenerService.REASON_LISTENER_CANCEL_ALL
         if (!removedByPerson) return
         try {
-            AlarmScheduler.handleAlertRemoved(applicationContext, sbn.id.toLong(), reason)
+            AlarmScheduler.handleAlertRemoved(
+                applicationContext,
+                AlarmScheduler.reminderIdFromNotificationId(sbn.id),
+                reason
+            )
         } catch (_: Exception) {
         }
     }
